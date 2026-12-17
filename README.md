@@ -32,8 +32,6 @@ keeps its look as a ragdoll, and everyone in the game sees everyone's avatar.
 - An avatar set up with the VRChat Avatars SDK (tested with 3.10.6). The exporter reads the SDK's components by
   name, so it compiles without the SDK, but the visemes, eye height, expressions and PhysBones come from them.
 - s&box, which comes with its editor.
-- To put avatars on the Steam Workshop: an sbox.game organisation. It's free; [GUIDE.md](GUIDE.md) says how to make
-  one.
 
 ## Installing
 
