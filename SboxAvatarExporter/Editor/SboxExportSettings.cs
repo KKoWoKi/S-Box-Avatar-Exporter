@@ -52,6 +52,8 @@ namespace SboxExport
         public int maxTextureSize = 2048;
         public bool flipNormalGreen = false;
         public bool translucentAsAlphaTest = false;
+        /// <summary>Work out every mesh's normals from its shape instead of using the avatar's own.</summary>
+        public bool recalculateNormals = false;
 
         /// <summary>Write the avatar's PhysBones and PhysBone colliders to the .vrcav for the s&box runtime to simulate.</summary>
         public bool exportPhysBones = true;
@@ -79,7 +81,14 @@ namespace SboxExport
             return c;
         }
 
-        public string AssetDir => (assetFolder.Trim().Trim('/', '\\').Replace('\\', '/') + "/" + modelName).ToLowerInvariant();
+        /// <summary>
+        /// Goes behind the model name in the folder's name, so no other add-on has the same folder: see
+        /// <see cref="SboxAddonProject.FolderId"/>. Set when exporting; empty outside avatar add-ons.
+        /// </summary>
+        [NonSerialized] public string folderId = "";
+
+        public string AssetDir => (assetFolder.Trim().Trim('/', '\\').Replace('\\', '/') + "/" + SboxNames.File(modelName ?? "", "avatar") +
+                                   (string.IsNullOrEmpty(folderId) ? "" : "_" + folderId)).ToLowerInvariant();
         public string SharedDir => (assetFolder.Trim().Trim('/', '\\').Replace('\\', '/') + "/shared").ToLowerInvariant();
     }
 
@@ -95,6 +104,7 @@ namespace SboxExport
         public SboxGroupOverride[] groups = new SboxGroupOverride[0];
         public bool keepAllBlendShapes = false;
         public bool unlit = false;
+        public bool recalculateNormals = false;
         public float roughness = -1;
         public int maxTextureSize = 0;
         public string blinkShapes = "";

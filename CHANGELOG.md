@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.1 (2026-12-22)
+
+Fixes for problems people reported, and a few found on the way. Export an avatar again to get them.
+
+- **Missing arm and leg bones**: s&box threw away bones no mesh is attached to. On avatars whose arms and legs follow
+  twist bones, that was the arms and legs themselves, and they bent the wrong way. The model now keeps every bone.
+- **White or brightly coloured avatars**: a glow with only a mask was exported without the mask, so everything glowed.
+  Glow is now worked out from map, mask, colour, strength and blend mode, for both of lilToon's emissions and all
+  four of Poiyomi's, and it can replace, tint or darken the base colour as it does in Unity.
+- **Frozen avatars**: s&box can't move a mesh on more than 255 bones, so the whole mesh stayed in its T-pose. Avatar
+  optimisers make such meshes by merging everything into one. They're cut into several now, which look and switch as
+  one. An avatar with more than 256 bones in all is fine, so the old warning about that is gone.
+- **Blown-up meshes**: blend shapes set past their range (a slider typed to 5000) are held at its end, as VRChat does.
+- **Flat or wrong shading**: normals that are missing or point nowhere are worked out from the mesh's shape. New
+  option **Recalculate normals** does that for all of them (`"recalculateNormals"` in `overrides.json`).
+- **Mirrored meshes** (an earring copied to the other side with a scale of -1) are no longer inside out, and skinned
+  meshes without bones sit where Unity shows them.
+- **PhysBones**: one rooted on the head, the hips or another bone the body moves now sways the hair or skirt below it.
+  A second PhysBone on the same bone counts when it moves other branches, and one that starts below another (a ribbon on
+  hair) keeps its own settings.
+- DynamicBones and missing scripts are pointed out, with how to turn them into PhysBones.
+- New add-on projects put the avatar in a folder with a code of its own (`shiro_1a2b3c4d`), so avatars with the same
+  name don't cover each other's files. Add-ons made before keep their folder.
+- The window shows a summary after exporting, what to check, and all the notes. Reasons PhysBones were left out are
+  counted instead of listed one by one.
+- Batch mode: the README's command had `-quit`, with which nothing was exported. It's gone, and the exporter says so
+  when it's there.
+
 ## 0.4.0 (2026-12-17)
 
 - **Outfits**: outfits put on with Modular Avatar (Merge Armature) or VRCFury (Armature Link) are exported. The

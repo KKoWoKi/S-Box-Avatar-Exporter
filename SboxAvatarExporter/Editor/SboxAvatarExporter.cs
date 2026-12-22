@@ -15,7 +15,14 @@ namespace SboxExport
     {
         public bool success;
         public string error;
+        /// <summary>The whole report, as written next to the model.</summary>
         public string report = "";
+        /// <summary>Its first lines: where the avatar went, its height, bones and PhysBones.</summary>
+        public string summary = "";
+        /// <summary>What the user should look at, most of it something to change in Unity.</summary>
+        public readonly List<string> warnings = new List<string>();
+        /// <summary>What was guessed, worked out or left out.</summary>
+        public readonly List<string> notes = new List<string>();
         public string modelAssetPath;
         public string dataAssetPath;
         public string reportPath;
@@ -28,7 +35,10 @@ namespace SboxExport
     /// </summary>
     public static class SboxAvatarExporter
     {
-        public const string Version = "0.4.0";
+        public const string Version = "0.4.1";
+
+        /// <summary>Notes that start with this go at the top of the report and in the exporter window.</summary>
+        public const string Warn = "WARNING: ";
 
         public static SboxExportResult Export(SboxExportSettings s, Action<string, float> progress = null)
         {
@@ -61,6 +71,7 @@ namespace SboxExport
                 bool addon = SboxAddonProject.IsAvatarAddon(s.sboxProjectPath);
                 // The foundation add-on has its scripts already (copied C# classes would clash with them by name).
                 bool foundation = !addon && SboxAddonProject.IsFoundation(s.sboxProjectPath);
+                s.folderId = addon ? SboxAddonProject.FolderId(s.sboxProjectPath) : "";
 
                 // The avatar as an upload has it: a copy its build tools (Modular Avatar, VRCFury...) processed, with
                 // outfits merged. w is the settings for that copy; s and the scene stay as they are.
@@ -85,10 +96,10 @@ namespace SboxExport
 
                 var info = SboxAvatarInfo.Read(w.avatarRoot);
                 if (!info.humanoid.ContainsKey(HumanBodyBones.Hips))
-                    log.Add("WARNING: the avatar has no humanoid rig. The model will export, but the s&box component cannot animate it.");
+                    log.Add(Warn + "The avatar has no humanoid rig, so it can't walk or hold anything in s&box. Set its model's Rig to Humanoid in Unity's import settings.");
                 foreach (var e in w.renderers)
                     if (e.include && e.renderer is SkinnedMeshRenderer own && !info.UsesMainArmature(own))
-                        log.Add(e.path + ": still on an armature of its own, so it won't move with the body.");
+                        log.Add(Warn + e.path + " is on an armature of its own that nothing merged into the avatar's, so it won't move with the body.");
 
                 progress?.Invoke("Reading face data", 0.08f);
                 var exportedSmrs = w.renderers.Where(e => e.include && e.renderer is SkinnedMeshRenderer)
@@ -119,7 +130,7 @@ namespace SboxExport
                 var groups = BuildBodyGroups(rig);
                 // The model's body groups are switched with one 64-bit mask, one bit for each on/off part.
                 if (groups.Count > 64)
-                    log.Add("WARNING: " + groups.Count + " parts (body groups), but s&box can switch only 64. Give meshes that " +
+                    log.Add(Warn + groups.Count + " parts (body groups), but s&box can switch only 64. Give meshes that " +
                             "switch together the same Body group name, or leave some out.");
                 var partOfMesh = new Dictionary<string, string>();
                 foreach (var g in groups) foreach (var m in g.meshes) partOfMesh[m] = g.name;
@@ -142,7 +153,13 @@ namespace SboxExport
                 var cache = new Dictionary<string, string>();
                 var mats = new Dictionary<Material, SboxMaterialOut>();
                 foreach (var kv in rig.placeholders)
-                    mats[kv.Key] = SboxMaterialExporter.Export(kv.Key, kv.Value.name, s, assetsAbs, matDir, cache, log);
+                    mats[kv.Key] = SboxMaterialExporter.Export(kv.Key, kv.Value.name, s, assetsAbs, matDir, cache);
+                foreach (var g in mats.Values.Where(m => m.unknownShader != null).GroupBy(m => m.unknownShader))
+                    log.Add("Shader '" + g.Key + "' isn't one the exporter knows. Only the main texture, colour, normal map and emission came along for " + Names(g) + ".");
+                var white = mats.Values.Where(m => m.washesOut).ToList();
+                if (white.Count > 0)
+                    log.Add(Warn + "Glowing white all over, so the texture may not show in s&box: " + Names(white) +
+                            ". If it doesn't look like that in Unity, switch the material's emission off there and export again.");
                 // The material that hides the player's own body is used by the foundation's scripts.
                 if (foundation) SboxMaterialExporter.WriteInvisibleMaterial(assetsAbs, s.SharedDir);
 
@@ -170,6 +187,10 @@ namespace SboxExport
                                   "Avatars are worn in s&box Sandbox with the VRC Avatar Foundation add-on. To share this one, use New avatar add-on... and export there.";
 
                 // ---- report ----
+                var buildLog = built != null ? built.log : new List<string>();
+                foreach (var l in buildLog.Concat(info.notes).Concat(rig.log).Concat(log).Concat(phys.log).Distinct())
+                    if (l.StartsWith(Warn)) res.warnings.Add(l.Substring(Warn.Length)); else res.notes.Add(l);
+
                 report.AppendLine("s&box Avatar Exporter " + Version + " - " + DateTime.Now.ToString("yyyy-MM-dd HH:mm"));
                 report.AppendLine("Avatar: " + s.avatarRoot.name + "  ->  " + s.sboxProjectPath);
                 report.AppendLine("Model:  " + vmdlRel + "   (FBX " + (binary ? "binary" : "ASCII") + ")");
@@ -177,7 +198,17 @@ namespace SboxExport
                 report.AppendLine("Height: " + height.ToString("0.00", CultureInfo.InvariantCulture) + " m, eyes at " +
                                   eye.ToString("0.00", CultureInfo.InvariantCulture) + " m");
                 report.AppendLine("Bones:  " + rig.bones.Count + "  (humanoid mapped: " + info.humanoid.Count + ")");
-                report.AppendLine("PhysBones: " + phys.chains.Count + " chains, " + phys.particles + " points, " + phys.colliders.Count + " colliders");
+                report.AppendLine("PhysBones: " + (s.exportPhysBones
+                    ? phys.chains.Count + " chains, " + phys.particles + " points, " + phys.colliders.Count + " colliders" +
+                      (phys.left > 0 ? "  (" + phys.left + " of the avatar's " + phys.found + " PhysBones left out, see Notes)" : "")
+                    : "switched off in the options"));
+                res.summary = report.ToString().TrimEnd();
+                if (res.warnings.Count > 0)
+                {
+                    report.AppendLine();
+                    report.AppendLine("Check these:");
+                    foreach (var l in res.warnings) report.AppendLine("  " + l);
+                }
                 report.AppendLine();
                 report.AppendLine("Meshes:");
                 foreach (var mo in rig.meshes)
@@ -200,12 +231,11 @@ namespace SboxExport
                 report.AppendLine("Face:");
                 foreach (var l in face.log) report.AppendLine("  " + l);
                 report.AppendLine("  Morphs exported: " + morphMap.Count);
-                var buildLog = built != null ? built.log : new List<string>();
-                if (info.notes.Count + buildLog.Count + rig.log.Count + log.Count + phys.log.Count > 0)
+                if (res.notes.Count > 0)
                 {
                     report.AppendLine();
                     report.AppendLine("Notes:");
-                    foreach (var l in buildLog.Concat(info.notes).Concat(rig.log).Concat(log).Concat(phys.log)) report.AppendLine("  " + l);
+                    foreach (var l in res.notes) report.AppendLine("  " + l);
                 }
                 if (!string.IsNullOrEmpty(runtimeNote)) { report.AppendLine(); report.AppendLine(runtimeNote); }
 
@@ -235,6 +265,13 @@ namespace SboxExport
                 built?.Dispose();
             }
             return res;
+        }
+
+        /// <summary>"a, b, c and 4 more"</summary>
+        static string Names(IEnumerable<SboxMaterialOut> materials)
+        {
+            var names = materials.Select(m => m.name).ToList();
+            return string.Join(", ", names.Take(8)) + (names.Count > 8 ? " and " + (names.Count - 8) + " more" : "");
         }
 
         // ---------------- body groups ----------------
@@ -280,7 +317,7 @@ namespace SboxExport
             foreach (var mo in rig.meshes)
             {
                 if (!mo.entry.toggle) continue;
-                var key = string.IsNullOrWhiteSpace(mo.entry.group) ? mo.nodeName : mo.entry.group.Trim();
+                var key = string.IsNullOrWhiteSpace(mo.entry.group) ? mo.wholeName : mo.entry.group.Trim();
                 if (!byKey.TryGetValue(key, out var g))
                 {
                     g = new BodyGroupDef { name = names.Take(SboxNames.Identifier(key, "Group")), defaultOn = mo.entry.defaultOn };
@@ -393,6 +430,13 @@ namespace SboxExport
             }
             children.Add(new Kv3Object().Set("_class", "AnimationList").Set("children", anims).Set("default_root_bone_name", ""));
 
+            // ModelDoc leaves out bones no mesh is weighted to. Some avatars' arms and legs are like that (only their twist
+            // bones have weights), and those are the bones the player's animation moves. s&box's own bodies keep all too.
+            children.Add(new Kv3Object()
+                .Set("_class", "BoneMarkupList")
+                .Set("children", new List<object>())
+                .Set("bone_cull_type", "None"));
+
             children.Add(new Kv3Object()
                 .Set("_class", "ModelModifierList")
                 .Set("children", L(new Kv3Object()
@@ -495,7 +539,7 @@ namespace SboxExport
         {
             if (smr == null || smr.sharedMesh == null) return float.NaN;
             int i = smr.sharedMesh.GetBlendShapeIndex(shape);
-            return i < 0 ? float.NaN : smr.GetBlendShapeWeight(i) / 100f;
+            return i < 0 ? float.NaN : SboxFace.Shown(smr.sharedMesh, i, smr.GetBlendShapeWeight(i));
         }
     }
 }

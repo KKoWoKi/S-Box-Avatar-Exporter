@@ -15,6 +15,9 @@ namespace SboxExport
         /// <summary>The project metadata key that marks an avatar add-on.</summary>
         public const string MetaKey = "VrcAvatarAddon";
 
+        /// <summary>The project metadata key with the <see cref="FolderId"/>.</summary>
+        public const string FolderIdKey = "VrcAvatarFolderId";
+
         /// <summary>The scene the editor opens, and plays with the Play button.</summary>
         const string SceneFile = "scenes/avatar_test.scene";
 
@@ -47,16 +50,26 @@ namespace SboxExport
         /// <summary>Was this project made by <see cref="Create"/>, to hold one avatar?</summary>
         public static bool IsAvatarAddon(string folder)
         {
+            return Regex.IsMatch(ProjectText(folder), "\"" + MetaKey + "\"\\s*:\\s*true");
+        }
+
+        /// <summary>
+        /// A few letters and digits that end the name of this add-on's avatar folder ("mayo_4f0c91d2"). s&amp;box puts the
+        /// files of all the add-ons in a game into one place, so two add-ons with a "mayo" folder would load each other's
+        /// avatar. Empty for projects made before version 0.4.1: their avatars stay where they were published.
+        /// </summary>
+        public static string FolderId(string folder)
+        {
+            var found = Regex.Match(ProjectText(folder), "\"" + FolderIdKey + "\"\\s*:\\s*\"([a-z0-9_]+)\"");
+            return found.Success ? found.Groups[1].Value : "";
+        }
+
+        static string ProjectText(string folder)
+        {
             var file = ProjectFile(folder);
-            if (file == null) return false;
-            try
-            {
-                return Regex.IsMatch(File.ReadAllText(file), "\"" + MetaKey + "\"\\s*:\\s*true");
-            }
-            catch (IOException)
-            {
-                return false;
-            }
+            if (file == null) return "";
+            try { return File.ReadAllText(file); }
+            catch (IOException) { return ""; }
         }
 
         /// <summary>
@@ -89,7 +102,8 @@ namespace SboxExport
                 "  \"Metadata\": {\n" +
                 "    \"StartupScene\": \"" + SceneFile + "\",\n" +
                 "    \"ParentPackage\": \"facepunch.sandbox\",\n" +
-                "    \"" + MetaKey + "\": true\n" +
+                "    \"" + MetaKey + "\": true,\n" +
+                "    \"" + FolderIdKey + "\": \"" + Guid.NewGuid().ToString("N").Substring(0, 8) + "\"\n" +
                 "  }\n" +
                 "}\n");
 

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
@@ -14,6 +16,10 @@ namespace SboxExport
         /// <summary>Path relative to the s&box Assets folder.</summary>
         public string vmatPath;
         public string summary;
+        /// <summary>The name of a shader the exporter has no rules for, or null.</summary>
+        public string unknownShader;
+        /// <summary>Its glow is white and as bright everywhere, so the avatar's colours may drown in it.</summary>
+        public bool washesOut;
     }
 
     /// <summary>
@@ -27,7 +33,7 @@ namespace SboxExport
         enum AlphaMode { Opaque, AlphaTest, Translucent }
 
         public static SboxMaterialOut Export(Material m, string name, SboxExportSettings s, string assetsAbs, string matDir,
-            Dictionary<string, string> cache, List<string> log)
+            Dictionary<string, string> cache)
         {
             InitTables();
             var shaderName = m.shader != null ? m.shader.name : "";
@@ -38,11 +44,17 @@ namespace SboxExport
 
             var o = new SboxMaterialOut { source = m, name = name, vmatPath = matDir + "/" + name + ".vmat" };
             var notes = new List<string>();
+            var reader = new SboxMaterialReader(m, poi);
 
             // ---- base colour ----
             Texture mainTex = Tex(m, "_MainTex") ?? Tex(m, "_BaseMap") ?? Tex(m, "_BaseColorMap");
             if (mainTex == null) { try { mainTex = m.mainTexture; } catch { } }
-            Color tint = Col(m, "_Color") ?? Col(m, "_BaseColor") ?? Color.white;
+            string tintName = m.HasProperty("_Color") ? "_Color" : "_BaseColor";
+            // Poiyomi can take the tint from one of the material's four theme colours.
+            int theme = poi ? reader.Whole("_ColorThemeIndex") : 0;
+            float tintAlpha = (Col(m, tintName) ?? Color.white).a;
+            if (theme >= 1 && theme <= 4) tintName = "_GlobalThemeColor" + (theme - 1);
+            Color tint = reader.Linear(tintName, Color.white);
             Vector4 hsvg = lil && m.HasProperty("_MainTexHSVG") ? m.GetVector("_MainTexHSVG") : new Vector4(0, 1, 1, 1);
             bool toneCorrect = lil && (Mathf.Abs(hsvg.x) > 1e-4f || Mathf.Abs(hsvg.y - 1) > 1e-4f || Mathf.Abs(hsvg.z - 1) > 1e-4f || Mathf.Abs(hsvg.w - 1) > 1e-4f);
 
@@ -108,31 +120,80 @@ namespace SboxExport
             }
 
             // ---- textures ----
+            int w = 4, h = 4;
+            Color32[] mainPx = null, colorPx = null;
+            void LoadColor()
+            {
+                if (colorPx != null) return;
+                bool srgb = true;
+                if (mainTex != null) mainPx = Read(mainTex, s.maxTextureSize, out w, out h, out srgb);
+                else { mainPx = new Color32[16]; for (int i = 0; i < 16; i++) mainPx[i] = new Color32(255, 255, 255, 255); }
+                colorPx = new Color32[mainPx.Length];
+                for (int i = 0; i < mainPx.Length; i++)
+                {
+                    var c = mainPx[i];
+                    float r = srgb ? s2l[c.r] : c.r / 255f, g = srgb ? s2l[c.g] : c.g / 255f, b = srgb ? s2l[c.b] : c.b / 255f;
+                    if (toneCorrect) ToneCorrect(ref r, ref g, ref b, hsvg);
+                    colorPx[i] = new Color32(L2S(r * tint.r), L2S(g * tint.g), L2S(b * tint.b), 255);
+                }
+            }
+            string colorKey = "color|" + Id(mainTex) + "|" + tint + "|" + hsvg + "|" + s.maxTextureSize;
+
+            // Glow comes first: some glows change the base colour under them.
+            string emitPath = null;
+            float emitStops = 0f;
+            var glow = SboxEmission.Of(m, reader, shaderName, lil, poi, notes);
+            SboxEmission.Baked baked = null;
+            if (glow != null)
+            {
+                string key = "emit|" + glow.Key + "|" + s.maxTextureSize + (glow.UsesBase ? "|" + colorKey : "");
+                bool done = cache.TryGetValue(key, out emitPath);
+                if (!done || glow.ChangesBase)
+                {
+                    LoadColor();
+                    baked = glow.Bake(colorPx, w, h, s.maxTextureSize);
+                }
+                if (!done && baked != null && !baked.dark)
+                {
+                    emitPath = WritePng(assetsAbs, matDir, name + "_emit", baked.w, baked.h, baked.glow);
+                    cache[key] = emitPath;
+                    cache[key + "|stops"] = baked.stops.ToString("R", CultureInfo.InvariantCulture);
+                    cache[key + "|white"] = baked.washesOut ? "yes" : "";
+                }
+                if (emitPath != null)
+                {
+                    emitStops = float.Parse(cache[key + "|stops"], CultureInfo.InvariantCulture);
+                    o.washesOut = cache[key + "|white"] != "";
+                }
+                if (baked != null && baked.baseTimes != null)
+                {
+                    for (int y = 0; y < h; y++)
+                        for (int x = 0; x < w; x++)
+                        {
+                            float u = (x + 0.5f) / w, v = (y + 0.5f) / h;
+                            var c = colorPx[y * w + x];
+                            colorPx[y * w + x] = new Color32(Times(c.r, 0, u, v), Times(c.g, 1, u, v), Times(c.b, 2, u, v), 255);
+                        }
+                    byte Times(byte color, int channel, float u, float v) =>
+                        L2S(s2l[color] * Mathf.GammaToLinearSpace(Bilinear(baked.baseTimes, baked.w, baked.h, u, v, channel) / 255f));
+                    colorKey += "|under " + glow.Key;
+                    notes.Add("base colour changed where it glows");
+                }
+            }
+            bool emissionOn = emitPath != null;
+
             string colorPath, transPath = null;
             {
-                string key = "color|" + Id(mainTex) + "|" + tint + "|" + hsvg + "|" + s.maxTextureSize + "|" + (mode != AlphaMode.Opaque)
+                string key = colorKey + "|" + (mode != AlphaMode.Opaque) + "|" + tintAlpha
                     + "|" + maskMode + "|" + Id(maskTex) + "|" + maskScale + "|" + maskValue + "|" + maskTile + "|" + maskOffset;
                 if (!cache.TryGetValue(key, out colorPath))
                 {
-                    int w = 4, h = 4;
-                    Color32[] px;
-                    bool srgb = true;
-                    if (mainTex != null) px = Read(mainTex, s.maxTextureSize, out w, out h, out srgb);
-                    else { px = new Color32[16]; for (int i = 0; i < 16; i++) px[i] = new Color32(255, 255, 255, 255); }
-                    var tl = tint.linear;
-                    var color = new Color32[px.Length];
-                    for (int i = 0; i < px.Length; i++)
-                    {
-                        var c = px[i];
-                        float r = srgb ? s2l[c.r] : c.r / 255f, g = srgb ? s2l[c.g] : c.g / 255f, b = srgb ? s2l[c.b] : c.b / 255f;
-                        if (toneCorrect) ToneCorrect(ref r, ref g, ref b, hsvg);
-                        color[i] = new Color32(L2S(r * tl.r), L2S(g * tl.g), L2S(b * tl.b), 255);
-                    }
-                    colorPath = WritePng(assetsAbs, matDir, name + "_color", w, h, color);
+                    LoadColor();
+                    colorPath = WritePng(assetsAbs, matDir, name + "_color", w, h, colorPx);
                     cache[key] = colorPath;
                     if (mode != AlphaMode.Opaque)
                     {
-                        var alpha = BuildAlpha(px, w, h, mainTex != null, tint.a, maskMode, maskTex, maskScale, maskValue, maskTile, maskOffset,
+                        var alpha = BuildAlpha(mainPx, w, h, mainTex != null, tintAlpha, maskMode, maskTex, maskScale, maskValue, maskTile, maskOffset,
                             s.maxTextureSize, out int aw, out int ah);
                         cache[key + "|trans"] = WritePng(assetsAbs, matDir, name + "_trans", aw, ah, alpha);
                     }
@@ -153,7 +214,7 @@ namespace SboxExport
                 string key = "normal|" + Id(bump) + "|" + scale + "|" + s.flipNormalGreen + "|" + s.maxTextureSize;
                 if (!cache.TryGetValue(key, out normalPath))
                 {
-                    var px = Read(bump, s.maxTextureSize, out int w, out int h, out _);
+                    var px = Read(bump, s.maxTextureSize, out int nw, out int nh, out _);
                     var outPx = new Color32[px.Length];
                     for (int i = 0; i < px.Length; i++)
                     {
@@ -166,47 +227,8 @@ namespace SboxExport
                         if (s.flipNormalGreen) n.y = -n.y;
                         outPx[i] = new Color32(ToByte(n.x * 0.5f + 0.5f), ToByte(n.y * 0.5f + 0.5f), ToByte(n.z * 0.5f + 0.5f), 255);
                     }
-                    normalPath = WritePng(assetsAbs, matDir, name + "_normal", w, h, outPx);
+                    normalPath = WritePng(assetsAbs, matDir, name + "_normal", nw, nh, outPx);
                     cache[key] = normalPath;
-                }
-            }
-
-            // emission
-            string emitPath = null;
-            float emitBrightness = 0f;
-            bool emissionOn = false;
-            Texture emitTex = null;
-            Color emitColor = Color.black;
-            if (lil && Flt(m, "_UseEmission", 0) > 0.5f) { emissionOn = true; emitTex = Tex(m, "_EmissionMap"); emitColor = (Col(m, "_EmissionColor") ?? Color.white) * Flt(m, "_EmissionBlend", 1f); }
-            else if (poi && Flt(m, "_EnableEmission", 0) > 0.5f) { emissionOn = true; emitTex = Tex(m, "_EmissionMap"); emitColor = (Col(m, "_EmissionColor") ?? Color.white) * Flt(m, "_EmissionStrength", 1f); }
-            else if (!lil && !poi && m.IsKeywordEnabled("_EMISSION")) { emissionOn = true; emitTex = Tex(m, "_EmissionMap"); emitColor = Col(m, "_EmissionColor") ?? Color.black; }
-            if (emissionOn)
-            {
-                var el = emitColor.linear;
-                float peak = Mathf.Max(el.r, Mathf.Max(el.g, el.b));
-                if (peak <= 1e-4f) emissionOn = false;
-                else
-                {
-                    float norm = peak > 1f ? 1f / peak : 1f;
-                    emitBrightness = peak > 1f ? Mathf.Log(peak, 2f) : 0f;
-                    string key = "emit|" + Id(emitTex) + "|" + emitColor + "|" + s.maxTextureSize;
-                    if (!cache.TryGetValue(key, out emitPath))
-                    {
-                        int w = 4, h = 4;
-                        Color32[] px;
-                        bool srgb = true;
-                        if (emitTex != null) px = Read(emitTex, s.maxTextureSize, out w, out h, out srgb);
-                        else { px = new Color32[16]; for (int i = 0; i < 16; i++) px[i] = new Color32(255, 255, 255, 255); }
-                        var outPx = new Color32[px.Length];
-                        for (int i = 0; i < px.Length; i++)
-                        {
-                            var c = px[i];
-                            float r = srgb ? s2l[c.r] : c.r / 255f, g = srgb ? s2l[c.g] : c.g / 255f, b = srgb ? s2l[c.b] : c.b / 255f;
-                            outPx[i] = new Color32(L2S(r * el.r * norm), L2S(g * el.g * norm), L2S(b * el.b * norm), 255);
-                        }
-                        emitPath = WritePng(assetsAbs, matDir, name + "_emit", w, h, outPx);
-                        cache[key] = emitPath;
-                    }
                 }
             }
 
@@ -275,7 +297,7 @@ namespace SboxExport
             {
                 sb.Append("\t//---- Self Illum ----\n");
                 sb.Append("\tg_flSelfIllumAlbedoFactor \"0.000\"\n");
-                sb.Append("\tg_flSelfIllumBrightness \"").Append(SboxIO.F3(emitBrightness)).Append("\"\n");
+                sb.Append("\tg_flSelfIllumBrightness \"").Append(SboxIO.F3(emitStops)).Append("\"\n");
                 sb.Append("\tg_flSelfIllumScale \"1.000\"\n");
                 sb.Append("\tg_vSelfIllumTint \"[1.000000 1.000000 1.000000 0.000000]\"\n");
                 sb.Append("\tTextureSelfIllumMask \"").Append(emitPath).Append("\"\n\n");
@@ -297,8 +319,8 @@ namespace SboxExport
             SboxIO.WriteText(Path.Combine(assetsAbs, o.vmatPath), sb.ToString());
 
             o.summary = shaderName + " -> " + mode + (twoSided ? ", two-sided" : "") + (normalPath != null ? ", normal map" : "") +
-                        (emissionOn ? ", emission" : "") + (unlit ? ", unlit" : "") + (notes.Count > 0 ? " (" + string.Join("; ", notes) + ")" : "");
-            if (!lil && !poi && !standard) log.Add("Material '" + m.name + "': unknown shader '" + shaderName + "', used its main texture and colour only.");
+                        (emissionOn ? ", glow" : "") + (unlit ? ", unlit" : "") + (notes.Count > 0 ? " (" + string.Join("; ", notes.Distinct()) + ")" : "");
+            if (!lil && !poi && !standard) o.unknownShader = shaderName;
             return o;
         }
 
@@ -439,13 +461,22 @@ namespace SboxExport
                 w = Mathf.Max(1, Mathf.RoundToInt(w * k));
                 h = Mathf.Max(1, Mathf.RoundToInt(h * k));
             }
+            return Read(tex, w, h, Vector2.one, Vector2.zero, out srgb);
+        }
+
+        /// <summary>
+        /// A texture's pixels at this size, read through the graphics card (it may not be readable, and is usually
+        /// compressed). Each pixel's uv is turned into uv * scale + offset first.
+        /// </summary>
+        internal static Color32[] Read(Texture tex, int w, int h, Vector2 scale, Vector2 offset, out bool srgb)
+        {
             srgb = GraphicsFormatUtility.IsSRGBFormat(tex.graphicsFormat);
             var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32,
                 srgb ? RenderTextureReadWrite.sRGB : RenderTextureReadWrite.Linear);
             var prev = RenderTexture.active;
             try
             {
-                Graphics.Blit(tex, rt);
+                Graphics.Blit(tex, rt, scale, offset);
                 RenderTexture.active = rt;
                 var tmp = new Texture2D(w, h, TextureFormat.RGBA32, false, !srgb);
                 tmp.ReadPixels(new Rect(0, 0, w, h), 0, 0, false);

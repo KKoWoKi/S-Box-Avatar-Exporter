@@ -29,6 +29,13 @@ namespace SboxExport
         /// </summary>
         public static void Run()
         {
+            if (Environment.GetCommandLineArgs().Contains("-quit"))
+            {
+                // Unity would close before that update comes, and look as if all went well.
+                Debug.LogError("[s&box exporter] Nothing exported: leave out -quit. Unity closes by itself when the export is done.");
+                EditorApplication.Exit(1);
+                return;
+            }
             EditorApplication.delayCall += RunNow;
         }
 
@@ -137,6 +144,7 @@ namespace SboxExport
                         if (Match(e, g.paths)) { e.group = g.name; e.toggle = true; }
             s.keepAllBlendShapes = c.keepAllBlendShapes;
             s.unlit = c.unlit;
+            s.recalculateNormals = c.recalculateNormals;
             if (c.roughness >= 0) s.roughness = c.roughness;
             if (c.maxTextureSize > 0) s.maxTextureSize = c.maxTextureSize;
             if (!string.IsNullOrEmpty(c.blinkShapes)) s.blinkShapes = c.blinkShapes;

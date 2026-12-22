@@ -4,14 +4,15 @@ A Unity editor tool that turns a VRChat avatar into an avatar for s&box Sandbox.
 [VRC Avatar Foundation](https://steamcommunity.com/sharedfiles/filedetails/?id=3857417679) add-on from the Steam
 Workshop, and everyone in the game sees it.
 
-Version 0.4.0. What changed: [CHANGELOG.md](CHANGELOG.md).
+Version 0.4.1. What changed: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it brings over
 
 - **Model**: an FBX and an s&box `.vmdl`, with the skeleton rebuilt cleanly and the avatar's current pose as the rest
   pose.
 - **Materials**: lilToon, Poiyomi, Standard and Graphlit toon shaders become s&box's standard material: main texture
-  times colour, lilToon's HSV adjustment, cutout or transparent with alpha masks, two-sided, normal map and emission.
+  times colour, lilToon's HSV adjustment, cutout or transparent with alpha masks, two-sided, normal map, and glow
+  (emission) with its masks, mixed with the base colour the way lilToon and Poiyomi do.
 - **Parts**: meshes you mark as toggles become body groups, like GMod bodygroups. Meshes with the same group name
   switch together, so a whole outfit can be one part.
 - **Outfits**: outfits put on the avatar with Modular Avatar or VRCFury, merged onto its skeleton with their
@@ -65,8 +66,10 @@ The exporter is under **Tools > s&box Avatar Exporter**.
 - **s&box project**: the folder with the `.sbproj` to export into. **New avatar add-on...** makes one and picks it.
 - **sbox.game org**: your organisation's ident, written into new add-on projects so they're ready to publish. Empty
   is fine: pick it later in s&box's Project Settings.
-- **Asset folder**, **Model name**, **Display name**: where the files go, their name, and the name players see. Give
-  the avatar a name nobody else is likely to use: two add-ons with the same name would cover each other's files.
+- **Asset folder**, **Model name**, **Display name**: where the files go, their name, and the name players see. An
+  avatar add-on made with 0.4.1 or newer adds a short code of its own to the avatar's folder (the window shows it), so
+  two people's `shiro` don't cover each other's files. In add-ons made before that, give the avatar a name nobody else
+  is likely to use.
 - **Meshes**: **Export** takes a mesh along. Outfits that Modular Avatar or VRCFury merge start ticked, one part per
   outfit; meshes on an armature that nothing merges, and EditorOnly objects, start unticked. **Toggle** makes a mesh
   a part named in **Body group**, and **On** says whether it starts shown. Unticked **Toggle** means always shown.
@@ -74,8 +77,11 @@ The exporter is under **Tools > s&box Avatar Exporter**.
   show only meshes whose name, body group or note contains that text.
 - Options: **Facial expressions**, **PhysBones**, **Run build tools (outfits)** (see [Outfits](#outfits)), **Keep
   all blend shapes**, **Blink shape(s)** (empty finds them), **Unlit materials**, **Roughness**, **Max texture
-  size**, **Transparent -> cutout** (fixes hair drawn in the wrong order), **Flip normal map green**, and **Anim
-  graph** (see below).
+  size**, **Transparent -> cutout** (fixes hair drawn in the wrong order), **Flip normal map green**, **Recalculate
+  normals** (for an avatar that looks flat or oddly shaded in s&box), and **Anim graph** (see below).
+
+After an export the window says what came along, what to check, and what was guessed or left out. The same is in the
+report next to the avatar's files.
 
 Where it exports to decides what it writes:
 
@@ -88,12 +94,14 @@ Where it exports to decides what it writes:
 The files, in the project's `Assets` folder:
 
 ```
-models/vrc_avatars/<name>/<name>.fbx
-models/vrc_avatars/<name>/<name>.vmdl
-models/vrc_avatars/<name>/<name>.vrcav          everything the model can't hold (bones, face, parts, PhysBones, height)
-models/vrc_avatars/<name>/materials/*.vmat, *.png
-models/vrc_avatars/<name>/<name>_export_report.txt
+models/vrc_avatars/<name>_<code>/<name>.fbx
+models/vrc_avatars/<name>_<code>/<name>.vmdl
+models/vrc_avatars/<name>_<code>/<name>.vrcav    everything the model can't hold (bones, face, parts, PhysBones, height)
+models/vrc_avatars/<name>_<code>/materials/*.vmat, *.png
+models/vrc_avatars/<name>_<code>/<name>_export_report.txt
 ```
+
+The code belongs to the add-on project. Add-ons made before 0.4.1, and other s&box projects, have none (`<name>/`).
 
 Exporting again overwrites them, and the s&box editor picks up the change. [CUSTOMIZING.md](CUSTOMIZING.md) says what
 to change where.
@@ -141,14 +149,15 @@ Expressions and parts are synced to other players.
 ## Batch mode
 
 ```
-Unity.exe -batchmode -quit -projectPath "<your Unity project>" -executeMethod SboxExport.SboxAvatarExporterBatch.Run
+Unity.exe -batchmode -projectPath "<your Unity project>" -executeMethod SboxExport.SboxAvatarExporterBatch.Run
   -sboxScene "Assets/MyAvatar/MyAvatar.unity" -sboxAvatar "MyAvatar"
   -sboxProject "<folder with your .sbproj>" -sboxName myavatar -sboxTitle "My Avatar"
   [-sboxDiag diag.txt] [-sboxDiagOnly] [-sboxConfig overrides.json]
   [-sboxNewAddon "<folder for the avatar's add-on project>" [-sboxOrg yourorg]] [-sboxNoBuildTools]
 ```
 
-Leave out `-nographics`: textures are read through the graphics card, and the exporter stops without one.
+Leave out `-quit`: Unity closes by itself when the export is done, and with `-quit` it would close before that. Leave
+out `-nographics` too: textures are read through the graphics card, and the exporter stops without one.
 
 `-sboxNewAddon` makes the avatar's add-on project in that folder (or uses the one already there) and exports into it
 instead of `-sboxProject`. `-sboxNoBuildTools` exports the avatar as it is in the scene, without running its build
@@ -162,7 +171,7 @@ tools first.
   "alwaysOn": ["Body"], "defaultOn": ["Hair"], "defaultOff": ["Hat"],
   "groups": [ { "name": "Costume", "paths": ["Costume_Dress", "Costume_Shoes"] } ],
   "keepAllBlendShapes": false, "unlit": false, "roughness": 0.85, "maxTextureSize": 2048,
-  "blinkShapes": "", "title": "", "animGraph": ""
+  "blinkShapes": "", "title": "", "animGraph": "", "recalculateNormals": false
 }
 ```
 
@@ -171,13 +180,20 @@ tools first.
 - **Shading**: toon shaders become s&box's standard lit shader (roughness 0.85, no metalness). Rim light, matcaps,
   outlines, shadow ramps, decals and lilToon's 2nd and 3rd texture layers aren't converted. **Unlit materials** gives
   a flatter look.
+- **Glow** that blinks, scrolls or depends on the light is exported as it looks on average in a lit place. A glow that
+  only shows with music, or that's placed with the mesh's second UV set, is left out; the report says so.
 - **Outfits** come along when Modular Avatar or VRCFury merges them. An outfit on an armature of its own that nothing
   merges isn't exported. Modular Avatar and VRCFury menus and toggles don't carry over: each outfit is a part, and
   shape keys keep the value they have in Unity.
-- **Animation** is retargeted by rotation, with the hips scaled to the avatar's height and no foot IK, so very
-  different proportions can make the feet slide or float a little.
+- **Animation** is retargeted by rotation, with the hips scaled to the avatar's height. The avatar stands with its
+  soles on the floor, but with very different proportions the feet can slide a little while it walks.
+- **Bones**: s&box moves at most 255 in one mesh. A mesh on more is cut into several, which look and switch as one; the
+  report says so. The avatar as a whole can have more.
 - **PhysBones**: pull, spring, gravity, immobile, stiffness, angle limits and the avatar's own colliders carry over.
-  Grabbing and posing them, and other players' colliders, don't.
+  Grabbing and posing them, and other players' colliders, don't. A PhysBone on a bone the player's animation moves
+  (the head, the hips) sways the bones below it, not that bone.
+- **DynamicBones** aren't exported. Turn them into PhysBones first: **VRChat SDK > Utilities > Convert DynamicBones To
+  PhysBones**.
 - **Expressions** come from the FX layers driven by `GestureLeft` and `GestureRight`. Face tracking (OSC) layers and
   other menu-driven face toggles are skipped.
 - **Visemes** use the shapes the avatar descriptor names. If one looks weak in s&box, check the descriptor: a

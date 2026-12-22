@@ -28,6 +28,8 @@ namespace SboxExport
             public readonly List<string> chains = new List<string>();
             public readonly List<string> colliders = new List<string>();
             public int particles;
+            /// <summary>PhysBones on the avatar, and how many of them move nothing in s&box.</summary>
+            public int found, left;
             public readonly List<string> log = new List<string>();
         }
 
@@ -41,7 +43,6 @@ namespace SboxExport
             public float dist;       // distance from the chain's root along the chain
         }
 
-        /// <param name="partOfMesh">Exported mesh name -> the part (body group) that shows it. Meshes not in it are always shown.</param>
         /// <param name="partOfMesh">Mesh node name to the part (body group) it belongs to; meshes not in it are always shown.</param>
         /// <param name="partsShown">The parts that start shown.</param>
         public static Output Collect(SboxAvatarInfo info, SboxRig rig, Dictionary<string, string> partOfMesh = null,
@@ -53,6 +54,8 @@ namespace SboxExport
             var components = root.GetComponentsInChildren<Component>(true).Where(c => c != null).ToList();
             var physBones = components.Where(c => c.GetType().Name == "VRCPhysBone").ToList();
             var colliderComponents = components.Where(c => c.GetType().Name == "VRCPhysBoneCollider").ToList();
+            o.found = physBones.Count;
+            NoteOldPhysics(o, root, components);
             if (physBones.Count == 0) return o;
 
             // A PhysBone on a switched-off object counts when everything it moves is in parts that start hidden: in VRChat
@@ -61,9 +64,16 @@ namespace SboxExport
             bool Usable(Component c) => (!(c is Behaviour b) || b.enabled) && !EditorOnly(c.transform, root);
             // The avatar itself may be switched off in the scene (several avatars in one scene), so only what's below it counts.
             bool Shown(Component c) => info.IsActiveUnderRoot(c.transform);
-            var humanoid = new HashSet<Transform>(info.humanoid.Values.Where(t => t != null));
+            // The bones the player's animation moves in s&box, and with everything above them, the bones that carry the body.
+            // (The jaw and eyes are humanoid bones too, but nothing moves those there.)
+            var body = new HashSet<Transform>(info.humanoid.Where(kv => kv.Value != null && kv.Key != HumanBodyBones.Jaw &&
+                kv.Key != HumanBodyBones.LeftEye && kv.Key != HumanBodyBones.RightEye).Select(kv => kv.Value));
+            var carriesBody = new HashSet<Transform>();
+            foreach (var b in body)
+                for (var p = b; p != null && carriesBody.Add(p); p = p.parent) { }
 
             // ---- colliders ----
+            var leftColliders = new LeftOut();
             var colliderIndex = new Dictionary<Component, int>();
             foreach (var c in colliderComponents)
             {
@@ -75,7 +85,7 @@ namespace SboxExport
                 string bone = boneTransform != null && boneTransform != root ? rig.BoneName(boneTransform) : null;
                 if (bone == null)
                 {
-                    o.log.Add("Collider " + PathOf(c.transform, root) + ": no exported bone above it, skipped.");
+                    leftColliders.Add("on objects outside the exported skeleton", PathOf(c.transform, root));
                     continue;
                 }
 
@@ -100,83 +110,122 @@ namespace SboxExport
                 var so = new SerializedObject(pb);
                 return new { pb, so, root = Obj<Transform>(so, "rootTransform") ?? pb.transform };
             }).OrderBy(e => Shown(e.pb) ? 0 : 1).ThenBy(e => Depth(e.root)).ThenBy(e => PathOf(e.root, root)).ToList();
-            foreach (var skipped in physBones.Where(pb => !Usable(pb)))
-                o.log.Add("PhysBone " + PathOf(skipped.transform, root) + ": switched off or EditorOnly, skipped.");
+            var left = new LeftOut();
+            foreach (var skipped in physBones.Where(pb => !Usable(pb))) left.Add("switched off or EditorOnly", PathOf(skipped.transform, root));
 
             var roots = new HashSet<Transform>(entries.Select(e => e.root));
             var claimed = new HashSet<Transform>();
             var exported = new Dictionary<Transform, string>();   // chain root -> settings of the PhysBone used for it
-            int duplicates = 0;
             foreach (var e in entries)
             {
                 var so = e.so;
                 string label = PathOf(e.pb.transform, root);
-                if (rig.BoneName(e.root) == null) { o.log.Add("PhysBone " + label + ": its root bone isn't in the export, skipped."); continue; }
-                if (humanoid.Contains(e.root)) { o.log.Add("PhysBone " + label + ": starts at a humanoid bone (the body animation moves those), skipped."); continue; }
-                if (exported.TryGetValue(e.root, out var first))
-                {
-                    // Avatars often carry the same PhysBone twice on the same bones; the first one is used.
-                    if (first == Settings(so)) duplicates++;
-                    else o.log.Add("PhysBone " + label + ": a second PhysBone on the same bones with different settings; the first one is used.");
-                    continue;
-                }
-                if (claimed.Contains(e.root)) { o.log.Add("PhysBone " + label + ": its bones are already simulated by another PhysBone, skipped."); continue; }
+                if (rig.BoneName(e.root) == null) { left.Add("on bones no exported mesh uses", label); continue; }
+                bool second = exported.TryGetValue(e.root, out var first);
+                // Avatars often carry the same PhysBone twice on the same bones; the first one is used.
+                if (second && first == Settings(so)) { left.Add("exact copies of another on the same bones", label); continue; }
 
                 var ignored = new HashSet<Transform>(Objs<Transform>(so, "ignoreTransforms").Where(t => t != null));
-                bool ignoreOthers = Bool(so, "ignoreOtherPhysBones");
                 var endpoint = Vec(so, "endpointPosition");
-                var particles = new List<Particle>();
-                var mine = new HashSet<Transform>();
 
-                void Add(Transform t, int parent)
+                // Where another PhysBone starts, this one stops (VRChat's "Ignore Other Phys Bones", on by default there).
+                bool Stops(Transform t) => ignored.Contains(t) || body.Contains(t) || (t != e.root && roots.Contains(t));
+
+                // A bone that carries the body can't sway: the player's animation moves it. Neither can one another PhysBone
+                // has. What hangs below such a root does, as a chain for each branch (hair from a PhysBone on the head, a
+                // skirt from one on the hips).
+                var starts = new List<Transform>();
+                void Branches(Transform t)
                 {
-                    if (ignored.Contains(t) || humanoid.Contains(t)) return;
-                    if (parent >= 0 && roots.Contains(t) && !ignoreOthers) return;
-                    if (claimed.Contains(t)) return;
+                    foreach (Transform child in t)
+                    {
+                        if (Stops(child) || rig.BoneName(child) == null) continue;
+                        if (carriesBody.Contains(child) || claimed.Contains(child)) Branches(child);
+                        else starts.Add(child);
+                    }
+                }
+                bool split = second || carriesBody.Contains(e.root);
+                if (split) Branches(e.root); else starts.Add(e.root);
 
+                List<Particle> particles = null;
+                HashSet<Transform> mine = null;
+                void Add(Transform t, int parent, float dist)
+                {
                     string bone = rig.BoneName(t);
                     if (bone == null)
                     {
                         // Not exported (no skin weights, usually a chain's end bone): still sets the direction of its parent.
-                        if (parent >= 0) particles.Add(new Particle { t = t, parent = parent, world = t.position });
+                        if (parent >= 0) particles.Add(new Particle { t = t, parent = parent, world = t.position, dist = dist });
                         return;
                     }
 
                     mine.Add(t);
                     int me = particles.Count;
-                    particles.Add(new Particle { t = t, bone = bone, parent = parent, world = t.position });
-                    foreach (Transform child in t) Add(child, me);
-                    if (t.childCount == 0 && endpoint != Vector3.zero)
-                        particles.Add(new Particle { t = t, parent = me, world = t.TransformPoint(endpoint) });
+                    particles.Add(new Particle { t = t, bone = bone, parent = parent, world = t.position, dist = dist });
+                    bool last = true;
+                    foreach (Transform child in t)
+                    {
+                        if (Stops(child) || claimed.Contains(child)) continue;
+                        last = false;
+                        Add(child, me, dist + Vector3.Distance(child.position, t.position));
+                    }
+                    if (last && endpoint != Vector3.zero)
+                    {
+                        var tip = t.TransformPoint(endpoint);
+                        particles.Add(new Particle { t = t, parent = me, world = tip, dist = dist + Vector3.Distance(tip, t.position) });
+                    }
                 }
 
-                Add(e.root, -1);
-                if (particles.Count < 2) { o.log.Add("PhysBone " + label + ": nothing below its root to move, skipped."); continue; }
-
-                // The parts whose meshes this chain moves (its bones and everything below them), so the runtime can rest it
-                // while they're all hidden (an outfit that's switched off). None when an always-shown mesh moves with it.
-                var parts = new HashSet<string>();
-                foreach (var p in particles)
-                    if (p.bone != null && partsBelow.TryGetValue(p.bone, out var ps)) parts.UnionWith(ps);
-                bool resting = parts.Count > 0 && !parts.Contains("");
-                if (!Shown(e.pb) && !(resting && (partsShown == null || !parts.Any(partsShown.Contains))))
+                // Curves run from the PhysBone's root (0) to the farthest point below it (1), whichever chain that's in.
+                var chains = new List<List<Particle>>();
+                var bones = new List<HashSet<Transform>>();
+                float longest = 0.0001f;
+                foreach (var start in starts)
                 {
-                    o.log.Add("PhysBone " + label + ": switched off in the scene, and what it moves starts shown, skipped.");
+                    float from = 0f;
+                    for (var t = start; t != e.root; t = t.parent) from += Vector3.Distance(t.position, t.parent.position);
+                    particles = new List<Particle>();
+                    mine = new HashSet<Transform>();
+                    Add(start, -1, from);
+                    if (particles.Count < 2) continue;
+                    foreach (var p in particles) longest = Mathf.Max(longest, p.dist);
+                    chains.Add(particles);
+                    bones.Add(mine);
+                }
+                if (chains.Count == 0)
+                {
+                    left.Add(second ? "on bones another PhysBone already moves" : split ? "with nothing to move but the body itself" : "with nothing below the root bone to move", label);
                     continue;
                 }
-                claimed.UnionWith(mine);
-                exported[e.root] = Settings(so);
 
-                // Curves run from the root (0) to the farthest point of the chain (1).
-                float longest = 0.0001f;
-                for (int i = 1; i < particles.Count; i++)
+                int written = 0;
+                for (int i = 0; i < chains.Count; i++)
                 {
-                    var p = particles[i];
-                    p.dist = particles[p.parent].dist + Vector3.Distance(p.world, particles[p.parent].world);
-                    longest = Mathf.Max(longest, p.dist);
+                    // The parts whose meshes this chain moves (its bones and everything below them), so the runtime can rest
+                    // it while they're all hidden (an outfit that's switched off). None when an always-shown mesh moves too.
+                    var parts = new HashSet<string>();
+                    foreach (var p in chains[i])
+                        if (p.bone != null && partsBelow.TryGetValue(p.bone, out var ps)) parts.UnionWith(ps);
+                    bool resting = parts.Count > 0 && !parts.Contains("");
+                    if (!Shown(e.pb) && !(resting && (partsShown == null || !parts.Any(partsShown.Contains)))) continue;
+                    claimed.UnionWith(bones[i]);
+                    Write(e.pb, so, split ? label + " (" + SboxNames.Unmangle(chains[i][0].t.name) + ")" : label, chains[i], longest, split, resting ? parts : null);
+                    written++;
                 }
+                if (written == 0) { left.Add("switched off in the scene while the part they move is shown", label); continue; }
+                if (!second) exported[e.root] = Settings(so);
+                if (split && !second)
+                    o.log.Add("PhysBone " + label + ": starts at " + SboxNames.Unmangle(e.root.name) + ", which moves with the body, so " +
+                              (written == 1 ? "the branch below it sways" : "each of the " + written + " branches below it sways") + " on its own.");
+            }
+            o.left = left.Count;
+            left.WriteTo(o.log, "PhysBone");
+            leftColliders.WriteTo(o.log, "PhysBone collider");
+            return o;
 
-                float radiusScale = MaxAbs(e.pb.transform.lossyScale) * InchesPerMeter;
+            void Write(Component pb, SerializedObject so, string name, List<Particle> particles, float longest, bool split, HashSet<string> parts)
+            {
+                float radiusScale = MaxAbs(pb.transform.lossyScale) * InchesPerMeter;
                 var limitRotation = Vec(so, "limitRotation");
                 var lines = new List<string>();
                 for (int i = 0; i < particles.Count; i++)
@@ -222,22 +271,69 @@ namespace SboxExport
 
                 var colliders = Objs<Component>(so, "colliders").Where(c => c != null && colliderIndex.ContainsKey(c)).Select(c => colliderIndex[c].ToString()).Distinct();
                 o.particles += particles.Count;
-                o.chains.Add("    {\n      \"Name\": " + SboxIO.Json(label) +
+                o.chains.Add("    {\n      \"Name\": " + SboxIO.Json(name) +
                              ",\n      \"Integration\": " + Int(so, "integrationType") +
-                             ", \"MultiChild\": " + Int(so, "multiChildType") +
+                             // Multi-Child Type is about the PhysBone's own root. A fork farther along takes the average (2).
+                             ", \"MultiChild\": " + (split ? 2 : Int(so, "multiChildType")) +
                              ", \"Limit\": " + Int(so, "limitType") +
                              ", \"ImmobileType\": " + Int(so, "immobileType") +
                              ", \"AllowCollision\": " + Int(so, "allowCollision", 1) +
                              ", \"AllowGrabbing\": " + Int(so, "allowGrabbing", 1) +
                              ",\n      \"Colliders\": [ " + string.Join(", ", colliders) + " ]" +
-                             (resting ? ",\n      \"Parts\": [ " + string.Join(", ", parts.OrderBy(x => x).Select(SboxIO.Json)) + " ]" : "") +
+                             (parts != null ? ",\n      \"Parts\": [ " + string.Join(", ", parts.OrderBy(x => x).Select(SboxIO.Json)) + " ]" : "") +
                              ",\n      \"Particles\": [\n" + string.Join(",\n", lines) + "\n      ]\n    }");
             }
-            if (duplicates > 0) o.log.Add(duplicates + " PhysBones were exact copies of another on the same bones; one of each is used.");
-            return o;
+        }
+
+        /// <summary>
+        /// DynamicBones are what PhysBones replaced: VRChat converts them when it loads an avatar, and nothing does here.
+        /// Their scripts are often missing from the project altogether.
+        /// </summary>
+        static void NoteOldPhysics(Output o, Transform root, List<Component> components)
+        {
+            int dynamic = components.Count(c => c.GetType().Name == "DynamicBone");
+            int missing = root.GetComponentsInChildren<Transform>(true)
+                .Sum(t => GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(t.gameObject));
+            string none = o.found == 0 ? SboxAvatarExporter.Warn + "No PhysBones on this avatar, so its hair, ears and tail won't sway. " : "";
+            if (dynamic > 0)
+                o.log.Add(none + dynamic + " DynamicBones aren't exported. Turn them into PhysBones with VRChat SDK > Utilities > Convert " +
+                          "DynamicBones To PhysBones, then export again.");
+            else if (missing > 0 && o.found == 0)
+                o.log.Add(none + missing + " components have a missing script. If those were DynamicBones, import Dynamic Bone and turn them " +
+                          "into PhysBones with VRChat SDK > Utilities > Convert DynamicBones To PhysBones.");
+            else if (o.found == 0) o.log.Add("No PhysBones on this avatar.");
         }
 
         // ---------------- helpers ----------------
+
+        /// <summary>What's left out, by reason: one line for each reason, however many there are (outfits bring hundreds).</summary>
+        sealed class LeftOut
+        {
+            readonly List<string> reasons = new List<string>();
+            readonly Dictionary<string, List<string>> which = new Dictionary<string, List<string>>();
+
+            public int Count => which.Values.Sum(x => x.Count);
+
+            public void Add(string reason, string name)
+            {
+                if (!which.TryGetValue(reason, out var list)) { which[reason] = list = new List<string>(); reasons.Add(reason); }
+                list.Add(name);
+            }
+
+            public void WriteTo(List<string> log, string what)
+            {
+                foreach (var reason in reasons)
+                {
+                    // Outfits often bring their own copies, so one name can come many times.
+                    int all = which[reason].Count;
+                    var names = which[reason].GroupBy(n => n).Take(5).ToList();
+                    int more = all - names.Sum(n => n.Count());
+                    log.Add(all + " " + what + (all == 1 ? "" : "s") + " left out, " + reason + ": " +
+                            string.Join(", ", names.Select(n => n.Count() == 1 ? n.Key : n.Key + " (" + n.Count() + " times)")) +
+                            (more > 0 ? " and " + more + " more." : "."));
+                }
+            }
+        }
 
         /// <summary>
         /// For each exported bone, the parts (body groups) of the meshes on it or on any bone below it; "" stands for a
@@ -281,7 +377,7 @@ namespace SboxExport
             var it = so.GetIterator();
             for (bool enter = true; it.NextVisible(enter); enter = false)
             {
-                if (it.name == "m_Script") continue;
+                if (it.name == "m_Script" || it.name == "parameter") continue;   // the parameter doesn't change how it moves
                 sb.Append(it.propertyPath).Append('=');
                 switch (it.propertyType)
                 {
@@ -293,7 +389,13 @@ namespace SboxExport
                     case SerializedPropertyType.AnimationCurve:
                         foreach (var k in it.animationCurveValue?.keys ?? new Keyframe[0]) sb.Append(k.time).Append(':').Append(k.value).Append(',');
                         break;
-                    default: if (it.isArray) sb.Append(it.arraySize); break;
+                    default:
+                        for (int i = 0; it.isArray && i < it.arraySize; i++)
+                        {
+                            var x = it.GetArrayElementAtIndex(i);
+                            sb.Append(x.propertyType == SerializedPropertyType.ObjectReference ? x.objectReferenceInstanceIDValue : i).Append(',');
+                        }
+                        break;
                 }
                 sb.Append(';');
             }

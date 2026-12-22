@@ -20,7 +20,10 @@ namespace SboxExport
         float listHeight = 260f;
         /// <summary>Shows only meshes whose path, body group or note contains this.</summary>
         string meshFilter = "";
-        string lastReport = "";
+        /// <summary>Shown under the Export button when there's no export to show: what New avatar add-on... did.</summary>
+        string message = "";
+        SboxExportResult last;
+        bool showNotes;
         bool showOptions = true;
         /// <summary>sbox.game organisation that new avatar add-on projects are published under.</summary>
         string org = "";
@@ -102,6 +105,7 @@ namespace SboxExport
                 foundationProject = !addonProject && SboxAddonProject.IsFoundation(settings.sboxProjectPath);
                 plainProject = !addonProject && !foundationProject && Directory.Exists(settings.sboxProjectPath ?? "") &&
                                Directory.GetFiles(settings.sboxProjectPath, "*.sbproj").Length > 0;
+                settings.folderId = addonProject ? SboxAddonProject.FolderId(settings.sboxProjectPath) : "";
             }
             if (addonProject)
                 EditorGUILayout.HelpBox("Avatar add-on project: it holds just this avatar, for the Steam Workshop. The VRC Avatar Foundation add-on brings the scripts, so none are copied here.", MessageType.None);
@@ -135,6 +139,9 @@ namespace SboxExport
                 settings.maxTextureSize = TextureSizes[idx];
                 settings.translucentAsAlphaTest = EditorGUILayout.Toggle(new GUIContent("Transparent -> cutout", "Avoids sorting problems on hair"), settings.translucentAsAlphaTest);
                 settings.flipNormalGreen = EditorGUILayout.Toggle("Flip normal map green", settings.flipNormalGreen);
+                settings.recalculateNormals = EditorGUILayout.Toggle(new GUIContent("Recalculate normals",
+                    "Work out how light falls on every mesh from its shape, instead of using the normals it came with. Try it if the " +
+                    "avatar looks flat, or lit from the wrong side, in s&box. Missing normals are always worked out."), settings.recalculateNormals);
                 settings.animGraph = EditorGUILayout.TextField(new GUIContent("Anim graph", "Named in the model so s&box builds its lip sync table. The avatar never runs it."), settings.animGraph);
                 EditorGUI.indentLevel--;
             }
@@ -196,8 +203,36 @@ namespace SboxExport
             }
             if (!ready) EditorGUILayout.HelpBox("Pick an avatar and an existing s&box project folder.", MessageType.Info);
             if (!SboxFbx.Available) EditorGUILayout.HelpBox("Install Unity's FBX Exporter package (com.unity.formats.fbx) first.", MessageType.Warning);
-            if (!string.IsNullOrEmpty(lastReport))
-                EditorGUILayout.HelpBox(lastReport.Length > 1500 ? lastReport.Substring(0, 1500) + "\n..." : lastReport, MessageType.None);
+            DrawResult();
+        }
+
+        void DrawResult()
+        {
+            if (last == null)
+            {
+                if (!string.IsNullOrEmpty(message)) EditorGUILayout.HelpBox(message, MessageType.None);
+                return;
+            }
+            if (!last.success)
+            {
+                EditorGUILayout.HelpBox("Export failed: " + last.error, MessageType.Error);
+                return;
+            }
+            EditorGUILayout.HelpBox("Exported.\n" + last.summary, MessageType.Info);
+            if (last.warnings.Count > 0)
+                EditorGUILayout.HelpBox("Check these:\n- " + string.Join("\n- ", last.warnings), MessageType.Warning);
+            if (last.notes.Count > 0)
+            {
+                showNotes = EditorGUILayout.Foldout(showNotes, "Notes (" + last.notes.Count + ")", true);
+                if (showNotes)
+                    EditorGUILayout.HelpBox("- " + string.Join("\n- ", last.notes.Take(40)) +
+                                            (last.notes.Count > 40 ? "\n... the rest is in the report" : ""), MessageType.None);
+            }
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (GUILayout.Button("Open the full report")) EditorUtility.OpenWithDefaultApp(last.reportPath);
+                if (GUILayout.Button("Show the files")) EditorUtility.RevealInFinder(last.reportPath);
+            }
         }
 
         bool MatchesFilter(SboxRendererEntry e)
@@ -279,9 +314,10 @@ namespace SboxExport
             settings.sboxProjectPath = folder;
             EditorPrefs.SetString(PrefProject, folder);
             addonCheckedFor = null;
-            lastReport = "Add-on project ready: " + folder + "\n" +
-                         "Press Export to put the avatar in it. Then open " + ident + ".sbproj in the s&box editor and publish it to " +
-                         "the Steam Workshop: README.txt in the project says how.";
+            last = null;
+            message = "Add-on project ready: " + folder + "\n" +
+                      "Press Export to put the avatar in it. Then open " + ident + ".sbproj in the s&box editor and publish it to " +
+                      "the Steam Workshop: README.txt in the project says how.";
         }
 
         void DoExport()
@@ -292,7 +328,7 @@ namespace SboxExport
             try
             {
                 var res = SboxAvatarExporter.Export(settings, (msg, p) => EditorUtility.DisplayProgressBar("s&box Avatar Exporter", msg, p));
-                lastReport = res.success ? res.report : "Export failed: " + res.error;
+                last = res;
                 if (res.success) Debug.Log("[s&box exporter] Export finished.\n" + res.report);
                 else Debug.LogError("[s&box exporter] " + res.error);
             }

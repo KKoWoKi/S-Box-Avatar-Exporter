@@ -228,9 +228,9 @@ namespace SboxExport
                         if (smr.sharedMesh.GetBlendShapeIndex(shape) < 0) continue;
                         var curve = AnimationUtility.GetEditorCurve(clip, b);
                         if (curve == null || curve.length == 0) continue;
-                        float v = Mathf.Clamp(curve.keys[curve.length - 1].value / 100f, -1f, 2f);
                         int idx = smr.sharedMesh.GetBlendShapeIndex(shape);
-                        float current = smr.GetBlendShapeWeight(idx) / 100f;
+                        float v = Shown(smr.sharedMesh, idx, curve.keys[curve.length - 1].value);
+                        float current = Shown(smr.sharedMesh, idx, smr.GetBlendShapeWeight(idx));
                         // Only shapes that actually change something are worth a morph.
                         if (Mathf.Abs(v) < 0.005f && Mathf.Abs(current) < 0.005f) continue;
                         if (e.shapes.ContainsKey(shape) && smr != faceMesh) continue;
@@ -282,6 +282,29 @@ namespace SboxExport
             bool hasOther = other.Any(m => n.EndsWith(m)) || n.Contains(left ? "right" : "left");
             return has && !hasOther;
         }
+
+        /// <summary>
+        /// A blend shape's weight as VRChat shows it: held between 0 and the shape's last frame (100, nearly always). The
+        /// VRChat SDK switches Unity's "Clamp BlendShapes" on, so a slider set to 5000 looks like 100 there. Unclamped, it
+        /// would throw the mesh all over the place.
+        /// </summary>
+        public static float Held(Mesh mesh, int shape, float weight)
+        {
+            int frames = mesh.GetBlendShapeFrameCount(shape);
+            if (frames == 0 || float.IsNaN(weight)) return 0f;
+            return Mathf.Clamp(weight, 0f, Mathf.Max(0f, mesh.GetBlendShapeFrameWeight(shape, frames - 1)));
+        }
+
+        /// <summary>The weight that shows a blend shape in full: its last frame's.</summary>
+        public static float Full(Mesh mesh, int shape)
+        {
+            int frames = mesh.GetBlendShapeFrameCount(shape);
+            float last = frames > 0 ? mesh.GetBlendShapeFrameWeight(shape, frames - 1) : 100f;
+            return last > 0f ? last : 100f;
+        }
+
+        /// <summary>A blend shape's weight as s&box counts it: 0 for off, 1 for all of it.</summary>
+        public static float Shown(Mesh mesh, int shape, float weight) => Held(mesh, shape, weight) / Full(mesh, shape);
 
         public static bool ShapeHasDeltas(Mesh mesh, int shape)
         {

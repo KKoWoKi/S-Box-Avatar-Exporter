@@ -22,13 +22,13 @@ so anything changed by hand in s&box is lost on the next export.
 ## Changing things in s&box
 
 Open the avatar's own project in the s&box editor (`vrcav_<name>.sbproj`, which **New avatar add-on...** made). Its
-files are under `Assets/models/vrc_avatars/<name>/`. Publish it again afterwards to update its Workshop item.
+files are under `Assets/models/vrc_avatars/<folder>/`: the avatar's name, in newer add-ons with a short code after it. Publish it again afterwards to update its Workshop item.
 
-**Materials:** in the s&box editor's Asset Browser, open `models/vrc_avatars/<name>/materials/` and double-click a
+**Materials:** in the s&box editor's Asset Browser, open `models/vrc_avatars/<folder>/materials/` and double-click a
 `.vmat` to change its colour, roughness, glow and so on. Exporting again puts back what the exporter makes, so if a
 change should stay, look for an exporter option that does it.
 
-**The `.vrcav` file:** `models/vrc_avatars/<name>/<name>.vrcav` is plain text (JSON) with what the model itself can't
+**The `.vrcav` file:** `models/vrc_avatars/<folder>/<name>.vrcav` is plain text (JSON) with what the model itself can't
 hold. These are safe to edit by hand:
 
 | Field | What it is |
@@ -45,7 +45,7 @@ Leave the rest to the exporter: `Bones` (which bone is which), `MorphNames`, the
 
 ## What's in an avatar's folder
 
-Everything for an avatar is in `models/vrc_avatars/<name>/`:
+Everything for an avatar is in `models/vrc_avatars/<folder>/`:
 
 - `<name>.vmdl` and `<name>.fbx`: the model (meshes, skeleton, parts, face shapes). The `.vmdl` reads the `.fbx`.
 - `materials/`: a `.vmat` per material, with its textures.

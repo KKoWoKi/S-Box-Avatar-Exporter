@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -11,6 +12,8 @@ namespace SboxExport
     {
         public SboxRendererEntry entry;
         public string nodeName;
+        /// <summary>The name of the mesh this is a piece of (its first piece's node name), or its own.</summary>
+        public string wholeName;
         public GameObject go;
         public Mesh mesh;
         public readonly List<Material> sourceMaterials = new List<Material>();
@@ -64,7 +67,7 @@ namespace SboxExport
                     foreach (var j in used) if (smr.bones[j] != null) keep.Add(smr.bones[j]);
                     if (used.Count == 0) keep.Add(smr.rootBone != null ? smr.rootBone : smr.transform);
                 }
-                else keep.Add(e.renderer.transform);
+                else keep.Add(PlacedBy(e.renderer, root));
             }
             foreach (var t in info.humanoid.Values) if (t != null) keep.Add(t);
             if (info.leftEye != null) keep.Add(info.leftEye);
@@ -95,7 +98,6 @@ namespace SboxExport
                 go.transform.SetParent(rig.exportRoot.transform, false);
                 rig.bones.Add(go.transform);
             }
-            if (rig.bones.Count > 256) rig.log.Add("Warning: " + rig.bones.Count + " bones. Source 2 may refuse models with more than 256 bones per mesh.");
             var boneIndex = new Dictionary<Transform, int>();
             for (int i = 0; i < rig.bones.Count; i++) boneIndex[rig.bones[i]] = i;
             var bindposes = rig.bones.Select(b => b.worldToLocalMatrix).ToArray();
@@ -107,37 +109,65 @@ namespace SboxExport
             var materialNames = new SboxNameTable();
             foreach (var e in entries)
             {
-                var mo = BuildMesh(rig, info, e, face, morphName, boneIndex, settings);
-                if (mo == null) continue;
-                mo.nodeName = nodeNames.Take(SboxNames.Identifier(e.renderer.name, "mesh"));
-                mo.mesh.name = mo.nodeName;
-                mo.go = new GameObject(mo.nodeName);
-                mo.go.transform.SetParent(rig.exportRoot.transform, false);
-                var nsmr = mo.go.AddComponent<SkinnedMeshRenderer>();
-                mo.mesh.bindposes = bindposes;
-                nsmr.sharedMesh = mo.mesh;
-                nsmr.bones = rig.bones.ToArray();
-                nsmr.rootBone = topBone;
-                var mats = new Material[mo.sourceMaterials.Count];
-                for (int i = 0; i < mats.Length; i++)
+                var whole = BuildMesh(rig, info, e, face, morphName, boneIndex, settings);
+                if (whole == null) continue;
+                string wholeName = null;
+                foreach (var mo in Pieces(rig, whole))
                 {
-                    var src = mo.sourceMaterials[i];
-                    if (!rig.placeholders.TryGetValue(src, out var ph))
+                    mo.nodeName = nodeNames.Take(SboxNames.Identifier(e.renderer.name, "mesh"));
+                    mo.wholeName = wholeName ?? (wholeName = mo.nodeName);
+                    mo.mesh.name = mo.nodeName;
+                    mo.go = new GameObject(mo.nodeName);
+                    mo.go.transform.SetParent(rig.exportRoot.transform, false);
+                    var nsmr = mo.go.AddComponent<SkinnedMeshRenderer>();
+                    mo.mesh.bindposes = bindposes;
+                    nsmr.sharedMesh = mo.mesh;
+                    nsmr.bones = rig.bones.ToArray();
+                    nsmr.rootBone = topBone;
+                    var mats = new Material[mo.sourceMaterials.Count];
+                    for (int i = 0; i < mats.Length; i++)
                     {
-                        ph = new Material(placeholderShader) { name = materialNames.Take(SboxNames.File(src.name, "material")) };
-                        rig.placeholders[src] = ph;
+                        var src = mo.sourceMaterials[i];
+                        if (!rig.placeholders.TryGetValue(src, out var ph))
+                        {
+                            ph = new Material(placeholderShader) { name = materialNames.Take(SboxNames.File(src.name, "material")) };
+                            rig.placeholders[src] = ph;
+                        }
+                        mats[i] = ph;
                     }
-                    mats[i] = ph;
+                    nsmr.sharedMaterials = mats;
+                    nsmr.updateWhenOffscreen = true;
+                    rig.meshes.Add(mo);
                 }
-                nsmr.sharedMaterials = mats;
-                nsmr.updateWhenOffscreen = true;
-                rig.meshes.Add(mo);
             }
             if (rig.topY == float.MinValue) rig.topY = 0;
             return rig;
         }
 
+        /// <summary>The mesh itself, or its pieces when it hangs on more bones than s&box can move in one mesh.</summary>
+        static List<SboxMeshOut> Pieces(SboxRig rig, SboxMeshOut whole)
+        {
+            var cut = SboxMeshSplit.Split(whole.mesh);
+            if (cut == null) return new List<SboxMeshOut> { whole };
+            rig.log.Add(whole.entry.path + ": it hangs on " + SboxMeshSplit.CountBones(whole.mesh) + " bones, and s&box moves at most 255 in one mesh, " +
+                        "so it was cut into " + cut.Count + " meshes. They look and switch as one.");
+            UnityEngine.Object.DestroyImmediate(whole.mesh);
+            return cut.Select(piece =>
+            {
+                var mo = new SboxMeshOut { entry = whole.entry, mesh = piece.mesh, morphCount = piece.morphCount };
+                mo.sourceMaterials.AddRange(piece.subMeshes.Select(s => whole.sourceMaterials[s]));
+                return mo;
+            }).ToList();
+        }
+
         static int Depth(Transform t) { int d = 0; for (var p = t.parent; p != null; p = p.parent) d++; return d; }
+
+        /// <summary>
+        /// The object Unity places a mesh by: its own, or for a skinned one its root bone, if it has one. That's where a
+        /// skinned mesh without bones (only blend shapes) sits. And when this object is mirrored, Unity turns the triangles.
+        /// </summary>
+        static Transform PlacedBy(Renderer r, Transform root) =>
+            r is SkinnedMeshRenderer smr && smr.rootBone != null && smr.rootBone.IsChildOf(root) ? smr.rootBone : r.transform;
 
         static HashSet<int> UsedBones(SkinnedMeshRenderer smr)
         {
@@ -185,6 +215,7 @@ namespace SboxExport
 
             // Blend shapes: keep some as morphs, bake the rest at their current weight.
             var kept = new List<int>();
+            var held = new List<string>();
             var dv = new Vector3[vc];
             var dn = new Vector3[vc];
             var dt = new Vector3[vc];
@@ -195,13 +226,58 @@ namespace SboxExport
                     var name = src.GetBlendShapeName(s);
                     bool keepIt = (settings.keepAllBlendShapes || face.keep.Contains(name)) && morphName(name) != null;
                     if (keepIt && SboxFace.ShapeHasDeltas(src, s)) { kept.Add(s); continue; }
-                    float w = smr.GetBlendShapeWeight(s);
+                    float set = smr.GetBlendShapeWeight(s), w = SboxFace.Held(src, s, set);
+                    if (Mathf.Abs(set - w) > 0.01f) held.Add("'" + name + "' " + Short(set) + " -> " + Short(w));
                     if (Mathf.Abs(w) < 1e-4f) continue;
                     ApplyShape(src, s, w, verts, normals, tangents, hasN, hasT, dv, dn, dt);
                 }
             }
+            if (held.Count > 0)
+                rig.log.Add(e.path + ": blend shapes past their range are held at its end, as VRChat does: " +
+                            string.Join(", ", held.Take(8)) + (held.Count > 8 ? " and " + (held.Count - 8) + " more" : "") + ".");
+
+            // Normals that point nowhere can't be lit: such a mesh comes out flat, as if it lit itself. Work those out from
+            // the mesh's shape (all of them when most are broken, there are none, or the option asks for it).
+            var triangles = subs.Select(x => src.GetTriangles(x)).ToList();
+            SboxNormals calc = null;
+            Vector3[] calcBase = null;
+            bool allNew = !hasN || settings.recalculateNormals;
+            bool[] renew = null;
+            if (hasN && !allNew)
+            {
+                bool any = false;
+                foreach (var n in normals) if (SboxNormals.Empty(n)) { any = true; break; }
+                if (any)
+                {
+                    calc = new SboxNormals(verts, triangles);
+                    int empty = calc.CountEmpty(normals, out int used);
+                    allNew = empty * 2 > used;
+                    if (empty > 0)
+                        rig.log.Add(e.path + ": " + (allNew ? "its normals are missing (" : "") + empty + " of " + used + " normals point nowhere" +
+                                    (allNew ? "), so all were worked out from its shape." : ", worked out from the mesh's shape."));
+                    if (empty == 0) calc = null;
+                    else if (!allNew)
+                    {
+                        renew = new bool[vc];
+                        for (int i = 0; i < vc; i++) renew[i] = SboxNormals.Empty(normals[i]);
+                    }
+                }
+            }
+            else if (!hasN) rig.log.Add(e.path + ": it has no normals, so they were worked out from its shape.");
+            if (allNew)
+            {
+                if (calc == null) calc = new SboxNormals(verts, triangles);
+                hasN = true;
+                hasT = false;   // tangents belong to the normals they were made with
+            }
+            if (calc != null)
+            {
+                calcBase = calc.For(verts);
+                for (int i = 0; i < vc; i++) if (allNew || renew[i]) normals[i] = calcBase[i];
+            }
 
             // Skinning matrices into export space.
+            var placedBy = PlacedBy(r, info.root.transform);
             Matrix4x4[] skin;
             int[] newIndex;
             bool skinned = smr != null && smr.bones.Length > 0 && src.bindposes.Length == smr.bones.Length;
@@ -232,8 +308,8 @@ namespace SboxExport
             }
             else
             {
-                skin = new[] { rig.rootInv * r.transform.localToWorldMatrix };
-                fallback = rig.boneMap.TryGetValue(r.transform, out var nb) ? boneIndex[nb] : 0;
+                skin = new[] { rig.rootInv * placedBy.localToWorldMatrix };
+                fallback = rig.boneMap.TryGetValue(placedBy, out var nb) ? boneIndex[nb] : 0;
                 newIndex = new[] { fallback };
             }
 
@@ -249,6 +325,7 @@ namespace SboxExport
             Unity.Collections.NativeArray<BoneWeight1> bw = default;
             if (skinned) { bpv = src.GetBonesPerVertex(); bw = src.GetAllBoneWeights(); }
             int cursor = 0;
+            int lost = 0;
             for (int i = 0; i < vc; i++)
             {
                 var acc = new Matrix4x4();
@@ -278,14 +355,12 @@ namespace SboxExport
                 lin[i] = acc;
 
                 outPos[i] = acc.MultiplyPoint3x4(verts[i]);
+                if (!SboxNormals.Finite(outPos[i])) { outPos[i] = Vector3.zero; lost++; }
                 if (outPos[i].y > rig.topY) rig.topY = outPos[i].y;
                 float det = Det3(acc);
                 float sign = det < 0 ? -1f : 1f;
-                if (hasN)
-                {
-                    var nrm = Cofactor(acc, normals[i]) * sign;
-                    outNrm[i] = nrm.sqrMagnitude > 1e-20f ? nrm.normalized : Vector3.up;
-                }
+                var nrm = Cofactor(acc, normals[i]) * sign;
+                outNrm[i] = nrm.sqrMagnitude > 1e-20f ? nrm.normalized : Vector3.up;
                 if (hasT)
                 {
                     var t3 = acc.MultiplyVector(new Vector3(tangents[i].x, tangents[i].y, tangents[i].z));
@@ -307,13 +382,23 @@ namespace SboxExport
             var mesh = new Mesh();
             mesh.indexFormat = vc > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16;
             mesh.vertices = outPos;
-            if (hasN) mesh.normals = outNrm;
+            mesh.normals = outNrm;
             if (hasT) mesh.tangents = outTan;
             var uv = new List<Vector2>();
             src.GetUVs(0, uv);
             if (uv.Count == vc) mesh.SetUVs(0, uv);
             mesh.subMeshCount = subs.Count;
-            for (int k = 0; k < subs.Count; k++) mesh.SetTriangles(src.GetTriangles(subs[k]), k, false);
+            // The mesh carries its mirroring in its points now, so its triangles are turned around for good, as Unity turns
+            // them when it draws it. Otherwise a mirrored part (an earring copied to the other side) would be inside out.
+            bool mirrored = Det3(placedBy.localToWorldMatrix) < 0f;
+            for (int k = 0; k < subs.Count; k++)
+            {
+                var tri = triangles[k];
+                if (mirrored)
+                    for (int i = 0; i + 2 < tri.Length; i += 3) { int x = tri[i]; tri[i] = tri[i + 1]; tri[i + 1] = x; }
+                mesh.SetTriangles(tri, k, false);
+            }
+            if (lost > 0) rig.log.Add(SboxAvatarExporter.Warn + e.path + ": " + lost + " vertices have no valid position. Check the mesh in Unity.");
 
             using (var bpvOut = new Unity.Collections.NativeArray<byte>(bonesPerVertex, Unity.Collections.Allocator.Temp))
             using (var wOut = new Unity.Collections.NativeArray<BoneWeight1>(outWeights.ToArray(), Unity.Collections.Allocator.Temp))
@@ -323,33 +408,44 @@ namespace SboxExport
             var odv = new Vector3[vc];
             var odn = new Vector3[vc];
             var odt = new Vector3[vc];
+            var moved = calc != null ? new Vector3[vc] : null;
             foreach (var s in kept)
             {
                 var name = morphName(src.GetBlendShapeName(s));
                 int frames = src.GetBlendShapeFrameCount(s);
+                float full = SboxFace.Full(src, s);
                 float lastWeight = float.MinValue;
                 for (int f = 0; f < frames; f++)
                 {
                     float fw = src.GetBlendShapeFrameWeight(s, f);
-                    if (fw <= lastWeight) continue;
+                    if (fw <= lastWeight || fw <= 0f) continue;   // weights don't go below 0
                     lastWeight = fw;
                     src.GetBlendShapeFrameVertices(s, f, dv, dn, dt);
+                    if (calc != null)
+                    {
+                        // Normals worked out from the shape turn the way the blend shape bends it.
+                        for (int i = 0; i < vc; i++) moved[i] = verts[i] + dv[i];
+                        var bent = calc.For(moved);
+                        for (int i = 0; i < vc; i++) if (allNew || renew[i]) dn[i] = bent[i] - calcBase[i];
+                    }
                     for (int i = 0; i < vc; i++)
                     {
                         odv[i] = lin[i].MultiplyVector(dv[i]);
                         odn[i] = lin[i].MultiplyVector(dn[i]);
                         odt[i] = lin[i].MultiplyVector(dt[i]);
                     }
-                    mesh.AddBlendShapeFrame(name, fw, odv, hasN ? odn : null, hasT ? odt : null);
+                    mesh.AddBlendShapeFrame(name, fw * 100f / full, odv, odn, hasT ? odt : null);
                 }
                 mo.morphCount++;
             }
 
-            if (!hasN) mesh.RecalculateNormals();
+            if (allNew && uv.Count == vc) mesh.RecalculateTangents();
             mesh.RecalculateBounds();
             mo.mesh = mesh;
             return mo;
         }
+
+        static string Short(float weight) => weight.ToString("0.##", CultureInfo.InvariantCulture);
 
         static void Merge(List<KeyValuePair<int, float>> list, int bone, float w)
         {
