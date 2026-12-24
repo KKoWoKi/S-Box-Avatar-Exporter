@@ -14,6 +14,10 @@ namespace SboxExport
         public bool allowBlink;
         /// <summary>Original blend shape name -> weight (0..1).</summary>
         public readonly Dictionary<string, float> shapes = new Dictionary<string, float>();
+        /// <summary>And the meshes it changes that blend shape of.</summary>
+        public readonly Dictionary<string, List<SkinnedMeshRenderer>> meshes = new Dictionary<string, List<SkinnedMeshRenderer>>();
+        /// <summary>The hand sign that shows it in VRChat (1 fist ... 7 thumbs up), and the hand: 1 left, 2 right. 0 for none.</summary>
+        public int gesture, side;
     }
 
     /// <summary>
@@ -38,7 +42,7 @@ namespace SboxExport
         public readonly HashSet<string> keep = new HashSet<string>();
         public readonly List<string> log = new List<string>();
 
-        public static SboxFace Analyze(SboxAvatarInfo info, SboxExportSettings settings, List<SkinnedMeshRenderer> exported)
+        public static SboxFace Analyze(SboxAvatarInfo info, SboxExportSettings settings, List<SkinnedMeshRenderer> exported, SboxToggles toggles)
         {
             var f = new SboxFace();
             for (int i = 0; i < 15; i++) f.visemes[i] = new List<KeyValuePair<string, float>>();
@@ -57,7 +61,7 @@ namespace SboxExport
 
             f.FindVisemes(info, mesh);
             f.FindBlink(info, settings, mesh);
-            if (settings.exportExpressions) f.FindExpressions(info, exported);
+            if (settings.exportExpressions) f.FindExpressions(info, exported, toggles);
 
             foreach (var v in f.visemes) foreach (var kv in v) f.keep.Add(kv.Key);
             foreach (var b in f.blinkShapes) f.keep.Add(b);
@@ -190,15 +194,23 @@ namespace SboxExport
             return EyeWords.Any(w => n.Contains(w));
         }
 
-        void FindExpressions(SboxAvatarInfo info, List<SkinnedMeshRenderer> exported)
+        /// <summary>VRChat's hand signs, by number.</summary>
+        static readonly string[] Signs = { "", "Fist", "Open Hand", "Point", "Peace", "Rock", "Finger Gun", "Thumbs Up" };
+
+        void FindExpressions(SboxAvatarInfo info, List<SkinnedMeshRenderer> exported, SboxToggles toggles)
         {
             var exportedSet = new HashSet<SkinnedMeshRenderer>(exported);
             var visemeNames = new HashSet<string>(visemes.SelectMany(v => v.Select(kv => kv.Key)));
             var seenClips = new HashSet<AnimationClip>();
             var byName = new Dictionary<string, SboxExpression>(StringComparer.OrdinalIgnoreCase);
 
-            // Hand gesture layers hold the expressions. Without any, fall back to every clip a state plays
-            // directly (blend trees are face tracking or toggles, not expressions).
+            // The faces that hand signs show, as the avatar's own animator makes them.
+            var signs = toggles.Signs(exported).Where(e => e.shapes.Any(kv => !visemeNames.Contains(kv.Key) && e.meshes[kv.Key].Contains(faceMesh)
+                && ShapeHasDeltas(faceMesh.sharedMesh, faceMesh.sharedMesh.GetBlendShapeIndex(kv.Key)))).ToList();
+
+            // And the clips they're made of. Hand gesture layers have them, with names, and more faces that a menu setting
+            // swaps in. Without such layers or signs, every clip a state plays directly has to do (blend trees are face
+            // tracking or toggles, not expressions).
             var candidates = new List<KeyValuePair<SboxFxScan.StateClip, SboxAvatarInfo.FxSource>>();
             foreach (var fx in info.fx)
                 foreach (var sc in SboxFxScan.Scan(fx.controller).states)
@@ -207,8 +219,10 @@ namespace SboxExport
             var picked = fromGestures
                 ? candidates.Where(c => c.Key.gestureLayer && c.Key.gesture > 0).OrderBy(c => c.Key.gesture).ThenBy(c => c.Key.side).ToList()
                 : candidates.Where(c => !c.Key.inBlendTree).ToList();
-            log.Add(fromGestures ? "Expressions: taken from the hand gesture layers (GestureLeft / GestureRight)."
-                                 : "Expressions: no hand gesture layers found, using every FX state that changes the face.");
+            if (signs.Count == 0)
+                log.Add(fromGestures ? "Expressions: taken from the hand gesture layers (GestureLeft / GestureRight)."
+                                     : "Expressions: no hand sign changes the face, using every FX state that does.");
+            var found = new List<SboxExpression>();
 
             foreach (var pair in picked)
             {
@@ -218,6 +232,7 @@ namespace SboxExport
                     if (clip == null || !seenClips.Add(clip)) continue;
                     if (!fromGestures && clip.name.IndexOf("blink", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     var e = new SboxExpression { name = clip.name, source = fx.origin };
+                    if (fromGestures) { e.gesture = pair.Key.gesture; e.side = pair.Key.side; }
                     int faceHits = 0;
                     foreach (var b in AnimationUtility.GetCurveBindings(clip))
                     {
@@ -233,6 +248,8 @@ namespace SboxExport
                         float current = Shown(smr.sharedMesh, idx, smr.GetBlendShapeWeight(idx));
                         // Only shapes that actually change something are worth a morph.
                         if (Mathf.Abs(v) < 0.005f && Mathf.Abs(current) < 0.005f) continue;
+                        if (!e.meshes.TryGetValue(shape, out var on)) e.meshes[shape] = on = new List<SkinnedMeshRenderer>();
+                        if (!on.Contains(smr)) on.Add(smr);
                         if (e.shapes.ContainsKey(shape) && smr != faceMesh) continue;
                         e.shapes[shape] = v;
                         if (smr == faceMesh && Mathf.Abs(v) > 0.01f && !visemeNames.Contains(shape)) faceHits++;
@@ -241,16 +258,35 @@ namespace SboxExport
                     // Like VRChat's tracking control: no automatic blinking while the expression moves the eyes.
                     e.allowBlink = !e.shapes.Any(kv => Mathf.Abs(kv.Value) > 0.3f && IsEyeShape(kv.Key));
 
-                    var sig =string.Join("|", e.shapes.OrderBy(k => k.Key).Select(k => k.Key + "=" + k.Value.ToString("0.00")));
-                    if (expressions.Any(x => string.Join("|", x.shapes.OrderBy(k => k.Key).Select(k => k.Key + "=" + k.Value.ToString("0.00"))) == sig)) continue;
-                    if (byName.ContainsKey(e.name)) e.name = e.name + " (" + clip.GetInstanceID() + ")";
-                    byName[e.name] = e;
-                    expressions.Add(e);
+                    found.Add(e);
                 }
             }
+
+            void Take(SboxExpression e)
+            {
+                if (expressions.Any(x => Look(x) == Look(e))) return;
+                var name = e.name;
+                for (int i = 2; byName.ContainsKey(e.name); i++) e.name = name + " " + i;
+                byName[e.name] = e;
+                expressions.Add(e);
+            }
+            foreach (var e in signs)
+            {
+                // Named after the clip that has the same face, or else after the hand sign.
+                var clip = found.FirstOrDefault(x => !x.name.StartsWith("New ") && toggles.Shows(x, faceMesh, e.side, e.gesture));
+                bool other = signs.Any(x => x.gesture == e.gesture && x.side != e.side && Look(x) != Look(e));
+                e.name = clip != null ? clip.name : Signs[e.gesture] + (other ? e.side == 1 ? " (left)" : " (right)" : "");
+                e.allowBlink = !e.shapes.Any(kv => Mathf.Abs(kv.Value) > 0.3f && IsEyeShape(kv.Key));
+                Take(e);
+                found.RemoveAll(x => toggles.Shows(x, faceMesh, e.side, e.gesture));
+            }
+            if (signs.Count == 0 || fromGestures) foreach (var e in found) Take(e);
             log.Add("Expressions: " + expressions.Count + " found in " + info.fx.Count + " FX controller(s)" +
                     (expressions.Count > 0 ? ": " + string.Join(", ", expressions.Select(x => x.name)) : "."));
         }
+
+        /// <summary>What a face looks like, as text to compare.</summary>
+        static string Look(SboxExpression e) => string.Join("|", e.shapes.OrderBy(k => k.Key).Select(k => k.Key + "=" + k.Value.ToString("0.00")));
 
         static SkinnedMeshRenderer Resolve(SboxAvatarInfo info, SboxAvatarInfo.FxSource fx, string path)
         {

@@ -145,6 +145,9 @@ namespace SboxExport
             s.keepAllBlendShapes = c.keepAllBlendShapes;
             s.unlit = c.unlit;
             s.recalculateNormals = c.recalculateNormals;
+            if (c.noMenu) s.exportMenu = false;
+            if (c.menuLeftOut != null) s.menuLeftOut.AddRange(c.menuLeftOut);
+            if (c.menuStart != null) s.menuStart.AddRange(c.menuStart);
             if (c.roughness >= 0) s.roughness = c.roughness;
             if (c.maxTextureSize > 0) s.maxTextureSize = c.maxTextureSize;
             if (!string.IsNullOrEmpty(c.blinkShapes)) s.blinkShapes = c.blinkShapes;
@@ -209,7 +212,7 @@ namespace SboxExport
                 }
             }
 
-            var face = SboxFace.Analyze(info, s, s.renderers.Where(e => e.include && e.renderer is SkinnedMeshRenderer).Select(e => (SkinnedMeshRenderer)e.renderer).ToList());
+            var face = SboxFace.Analyze(info, s, s.renderers.Where(e => e.include && e.renderer is SkinnedMeshRenderer).Select(e => (SkinnedMeshRenderer)e.renderer).ToList(), new SboxToggles(info, s));
             sb.AppendLine();
             sb.AppendLine("Face analysis:");
             foreach (var l in face.log) sb.AppendLine("  " + l);

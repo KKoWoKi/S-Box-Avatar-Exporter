@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.5.0 (not released yet)
+
+Export an avatar again to get these. Its menu needs the newest VRC Avatar Foundation: restart s&box so Steam gets it.
+
+- **The avatar's VRChat menu comes along**: toggles, buttons, outfit switches (one number for all outfits works too),
+  sliders and sticks do in s&box what they do in VRChat, whether VRCFury, Modular Avatar or you made them. They show and
+  hide parts, change blend shapes, swap materials, and move, turn and resize bones. In the game, **M** opens the menu
+  as a wheel. What doesn't come along: [README.md](README.md#the-avatars-menu).
+- **Animations that run by themselves come along**: a blink of the avatar's own, moving ears, a wagging tail.
+- **Expressions**: the exporter plays every hand sign and takes the face it shows. So avatars that work their faces out in
+  several steps (many Japanese ones do) get theirs too, and the ears or whatever else goes with a face move along.
+- **New window**, with tabs for the project, the parts, the menu and the options, and the Export button always in reach.
+  - It lists the avatars in the open scenes, and **Export to s&box...** is in an avatar's right-click menu in the
+    Hierarchy.
+  - It remembers each avatar's project, names, parts and options, so exporting one again takes one click. For avatars
+    exported before, it looks up the project they're in.
+  - A new add-on project is made right in the window. It warns when a project already holds another avatar.
+  - The new **Menu** tab shows the avatar's menu: untick what should stay behind, and set what the avatar starts with.
+- **Torn meshes on very big avatars**: since 0.4.1, avatars with hundreds of bones and lots of outfits could come out with
+  some outfits torn apart. Fixed, and big avatars' files are about a quarter smaller now.
+- **Unity crashes while exporting**: Unity's FBX package could crash Unity when it cleaned up its memory in the wrong
+  moment. The exporter keeps that from happening while it writes the model.
+- **More than 32 parts**: s&box ran out of room for them, and the last ones switched other parts too. Up to 63 parts work
+  now.
+- Effects that cover the whole screen, like the black or white sphere that blinds other players, start unticked. In
+  s&box they'd be a big solid ball around the avatar.
+- Writing the model takes about a third less time.
+- **PhysBones**: more of their settings work like in VRChat. (Skirts that lift all around like a flower are fixed in VRC
+  Avatar Foundation itself, no new export needed.)
+  - Limits of bones that don't point along their own Y axis (some ears, ribbons and hair) point the right way. They were
+    up to about 11 degrees off.
+  - Curves are read where VRChat reads them: by how many bones it is from the root, not by the distance.
+  - Multi-Child Type counts wherever a chain forks, not only at its root.
+  - The PhysBone's version (1.0 or 1.1, gravity works differently in them), how thick its root is, Is Animated, and
+    Bones As Spheres on colliders come along too.
+- The exporter, the guide and the README.txt in new projects now say that the s&box editor takes a few minutes to open
+  a project and freezes now and then meanwhile. It's loading, with an empty project too: leave it alone, it
+  usually comes back.
+- The guide explains why an avatar can work in the s&box editor but not in the game (its project was made in the s&box
+  editor, so its `.vrcav` file wasn't uploaded), and how to fix such a project by hand.
+- The guide explains the error "Unable to load one or more of the requested types" about lots of add-ons at once: one of
+  them is broken and stops the others.
+
 ## 0.4.1 (2026-12-22)
 
 Fixes for problems people reported, and a few found on the way. Export an avatar again to get them.

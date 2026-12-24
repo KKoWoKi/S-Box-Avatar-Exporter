@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 
@@ -30,6 +32,8 @@ namespace SboxExport
         public Transform leftEye, rightEye;
 
         public readonly List<FxSource> fx = new List<FxSource>();
+        /// <summary>The avatar's other animators (locomotion, gestures, actions...).</summary>
+        public readonly List<RuntimeAnimatorController> others = new List<RuntimeAnimatorController>();
         public readonly List<string> notes = new List<string>();
 
         public sealed class FxSource
@@ -46,6 +50,26 @@ namespace SboxExport
             info.ReadDescriptor();
             info.ReadModularAvatarAnimators();
             return info;
+        }
+
+        /// <summary>The avatar an object belongs to: the object itself, or the one above it with the avatar descriptor. Null for anything else.</summary>
+        public static GameObject AvatarOf(GameObject go)
+        {
+            for (var t = go != null ? go.transform : null; t != null; t = t.parent)
+                if (t.GetComponents<Component>().Any(c => c != null && c.GetType().Name == "VRCAvatarDescriptor")) return t.gameObject;
+            var animator = go != null ? go.GetComponentInParent<Animator>(true) : null;
+            return animator != null && animator.avatar != null && animator.avatar.isHuman ? animator.gameObject : null;
+        }
+
+        /// <summary>The avatars in the open scenes, the ones that are switched on first.</summary>
+        public static List<GameObject> InOpenScenes()
+        {
+            var type = TypeCache.GetTypesDerivedFrom<MonoBehaviour>().FirstOrDefault(t => t.Name == "VRCAvatarDescriptor");
+            var found = type != null
+                ? UnityEngine.Object.FindObjectsOfType(type, true).OfType<Component>()
+                : UnityEngine.Object.FindObjectsOfType<Animator>(true).Where(a => a.avatar != null && a.avatar.isHuman);
+            return found.Select(c => c.gameObject).Where(g => (g.hideFlags & HideFlags.HideInHierarchy) == 0)
+                .OrderBy(g => g.activeInHierarchy ? 0 : 1).ThenBy(g => g.name).ToList();
         }
 
         void ReadHumanoid()
@@ -124,8 +148,9 @@ namespace SboxExport
                     int type = el.FindPropertyRelative("type")?.intValue ?? -1;
                     bool isDefault = el.FindPropertyRelative("isDefault")?.boolValue ?? true;
                     var ctrl = el.FindPropertyRelative("animatorController")?.objectReferenceValue as RuntimeAnimatorController;
-                    if (type == 5 && !isDefault && ctrl != null)
-                        fx.Add(new FxSource { controller = ctrl, pathRoot = root.transform, origin = "Avatar Descriptor FX (" + ctrl.name + ")" });
+                    if (isDefault || ctrl == null) continue;
+                    if (type == 5) fx.Add(new FxSource { controller = ctrl, pathRoot = root.transform, origin = "Avatar Descriptor FX (" + ctrl.name + ")" });
+                    else others.Add(ctrl);
                 }
             }
         }
@@ -232,6 +257,7 @@ namespace SboxExport
                                        : "own armature that nothing merges into the avatar's (it wouldn't move with the body)";
                 }
                 else if (smr == null && (armatureRoot == null || !r.transform.IsChildOf(armatureRoot))) { e.include = false; e.note = "static mesh outside the armature"; }
+                else if (IsScreenEffect(r)) { e.include = false; e.note = "an effect over the whole screen (s&box would show a plain solid object)"; }
                 else e.include = true;
 
                 bool core = e.mergedBy == "" && (r == visemeMesh || r == eyelidMesh || IsCoreName(r.name));
@@ -252,8 +278,37 @@ namespace SboxExport
                 foreach (var x in g.Where(x => x.mergedBy != ""))
                     x.group = SboxNames.Identifier(Owner(x) + " outfit", "Outfit");
             }
-            foreach (var x in list) { x.scannedGroup = x.group; x.scannedOn = x.defaultOn; }
+            foreach (var x in list)
+            {
+                x.owner = Owner(x);
+                x.scannedGroup = x.group;
+                x.scannedOn = x.defaultOn;
+                x.scannedInclude = x.include;
+                x.scannedToggle = x.toggle;
+            }
             return list;
+        }
+
+        /// <summary>
+        /// Something like a sphere that blinds whoever is inside: not a thing to look at, but an effect over the whole
+        /// screen. Its shader draws over everything, whatever is in front.
+        /// </summary>
+        static bool IsScreenEffect(Renderer r)
+        {
+            var shaders = r.sharedMaterials.Where(m => m != null && m.shader != null).Select(m => m.shader).Distinct().ToList();
+            return shaders.Count > 0 && shaders.All(DrawsOverEverything);
+        }
+
+        static bool DrawsOverEverything(Shader shader)
+        {
+            var path = AssetDatabase.GetAssetPath(shader);
+            if (!path.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return false;
+            var text = Regex.Replace(File.ReadAllText(path), "/\\*.*?\\*/|//[^\n]*", "", RegexOptions.Singleline);
+            var always = new Regex("\\bZTest\\s+Always\\b", RegexOptions.IgnoreCase);
+            var parts = Regex.Split(text, "\\bPass\\s*\\{");
+            // (Said before the first pass, it counts for all of them. Passes for shadows and the like don't show.)
+            return always.IsMatch(parts[0]) ||
+                   parts.Length > 1 && parts.Skip(1).Where(x => !Regex.IsMatch(x, "\"(ShadowCaster|Meta|DepthOnly|DepthNormals)\"")).DefaultIfEmpty("").All(x => always.IsMatch(x));
         }
 
         /// <summary>The object right under the avatar that holds an outfit's mesh ("" for the avatar's own meshes).</summary>

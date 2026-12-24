@@ -10,7 +10,7 @@ namespace SboxExport
     /// s&box moves a mesh that hangs on up to 255 bones. With one more, the whole mesh stays in its rest pose, and nothing
     /// says so. Avatar optimisers make such meshes by merging everything into one. This cuts them into pieces that hang on
     /// few enough bones each. The pieces have the original's points, normals, materials and blend shapes, so side by side
-    /// they look like it.
+    /// they look like it. It also cuts out the parts of a mesh that the avatar's menu hides on their own.
     /// </summary>
     public static class SboxMeshSplit
     {
@@ -79,7 +79,17 @@ namespace SboxExport
                     list.Add(tri[i]); list.Add(tri[i + 1]); list.Add(tri[i + 2]);
                 }
             }
-            if (bones.Count < 2) return null;
+            return bones.Count < 2 ? null : Make(src, triangles);
+        }
+
+        /// <summary>The mesh in pieces: for each, its triangles of every sub-mesh (null for none).</summary>
+        public static List<Piece> Make(Mesh src, List<List<int>[]> triangles)
+        {
+            int vc = src.vertexCount;
+            var perVertex = src.GetBonesPerVertex();
+            var weights = src.GetAllBoneWeights();
+            var first = new int[vc];
+            for (int i = 1; i < vc; i++) first[i] = first[i - 1] + perVertex[i - 1];
 
             var positions = src.vertices;
             var normals = src.normals;

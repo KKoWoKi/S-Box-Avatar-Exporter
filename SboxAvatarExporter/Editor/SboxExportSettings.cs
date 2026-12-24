@@ -23,11 +23,21 @@ namespace SboxExport
         /// ("Modular Avatar", "VRCFury"). Exported only when the build tools run (<see cref="SboxExportSettings.applyBuildTools"/>).
         /// </summary>
         public string mergedBy = "";
-        /// <summary>The body group and starting state the scan gave it, to tell them from ones changed in the window.</summary>
+        /// <summary>The object right under the avatar that holds an outfit's mesh. "" for the avatar's own meshes.</summary>
+        public string owner = "";
+        /// <summary>What the scan gave it, to tell that from what was changed in the window.</summary>
         public string scannedGroup = "";
-        public bool scannedOn;
+        public bool scannedOn, scannedInclude, scannedToggle;
 
         public SboxRendererEntry Copy() => (SboxRendererEntry)MemberwiseClone();
+    }
+
+    /// <summary>A parameter of the avatar's VRChat menu, and what it starts as in s&box.</summary>
+    [Serializable]
+    public class SboxMenuStart
+    {
+        public string parameter = "";
+        public float value;
     }
 
     [Serializable]
@@ -57,6 +67,16 @@ namespace SboxExport
 
         /// <summary>Write the avatar's PhysBones and PhysBone colliders to the .vrcav for the s&box runtime to simulate.</summary>
         public bool exportPhysBones = true;
+
+        /// <summary>
+        /// Carry over the avatar's VRChat menu with everything it switches (parts, blend shapes, materials, bones), and the
+        /// animations that run by themselves (its own blink, moving ears), for the foundation to play.
+        /// </summary>
+        public bool exportMenu = true;
+        /// <summary>Menu entries to leave out, as "Page/Entry".</summary>
+        public List<string> menuLeftOut = new List<string>();
+        /// <summary>What the avatar starts with, where that's not what its VRChat parameters say.</summary>
+        public List<SboxMenuStart> menuStart = new List<SboxMenuStart>();
 
         /// <summary>
         /// Export a copy of the avatar that its VRChat build tools (Modular Avatar and other NDMF plugins, VRCFury, the
@@ -110,6 +130,9 @@ namespace SboxExport
         public string blinkShapes = "";
         public string title = "";
         public string animGraph = ""; // "" = keep the default, "none" = no anim graph
+        public bool noMenu = false;
+        public string[] menuLeftOut = new string[0];
+        public SboxMenuStart[] menuStart = new SboxMenuStart[0];
     }
 
     [Serializable]

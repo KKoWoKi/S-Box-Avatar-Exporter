@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using UnityEngine;
 
 namespace SboxExport
@@ -18,6 +19,56 @@ namespace SboxExport
             AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "Unity.Formats.Fbx.Editor");
 
         public static bool Export(string path, GameObject root, out string error, out bool binary)
+        {
+            using (new NoCleanUp()) return Write(path, root, out error, out binary);
+        }
+
+        /// <summary>
+        /// Unity's FBX package keeps a list of its objects that isn't made for two threads at once: while an export adds to
+        /// it, C#'s clean-up thread takes out what's no longer used. Now and then that breaks the list, and Unity crashes
+        /// at the start of one of the next exports. So the clean-up waits while this writes a file.
+        /// </summary>
+        sealed class NoCleanUp : IDisposable
+        {
+            readonly ManualResetEvent waiting = new ManualResetEvent(false), done = new ManualResetEvent(false);
+
+            /// <summary>The clean-up thread gets stuck at the first of these it takes away, until the file is written.</summary>
+            sealed class Stop
+            {
+                readonly NoCleanUp owner;
+                public Stop(NoCleanUp owner) { this.owner = owner; }
+                ~Stop()
+                {
+                    owner.waiting.Set();
+                    owner.done.WaitOne(TimeSpan.FromMinutes(3));
+                }
+            }
+
+            public NoCleanUp()
+            {
+                // First what earlier exports have left.
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                for (int i = 0; i < 5 && !waiting.WaitOne(0); i++)
+                {
+                    // (Made on a thread of its own: this one's memory could hold on to them.)
+                    var maker = new Thread(() => { for (int k = 0; k < 20; k++) new Stop(this); });
+                    maker.Start();
+                    maker.Join();
+                    GC.Collect();
+                    waiting.WaitOne(500);
+                }
+            }
+
+            public void Dispose()
+            {
+                done.Set();
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+
+        static bool Write(string path, GameObject root, out string error, out bool binary)
         {
             error = null;
             binary = false;

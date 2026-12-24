@@ -33,7 +33,7 @@ namespace SboxExport
         enum AlphaMode { Opaque, AlphaTest, Translucent }
 
         public static SboxMaterialOut Export(Material m, string name, SboxExportSettings s, string assetsAbs, string matDir,
-            Dictionary<string, string> cache)
+            Dictionary<string, string> cache, string mark = null)
         {
             InitTables();
             var shaderName = m.shader != null ? m.shader.name : "";
@@ -314,6 +314,8 @@ namespace SboxExport
                 else sb.Append("\tg_flOpacityScale \"1.000\"\n");
                 sb.Append("\tTextureTranslucency \"").Append(transPath).Append("\"\n");
             }
+            // The avatar's menu finds the materials it swaps by their mark: scripts can't replace one by its number.
+            if (mark != null) sb.Append("\n\tAttributes\n\t{\n\t\t\"").Append(mark).Append("\" \"1\"\n\t}\n");
             sb.Append("}\n");
 
             SboxIO.WriteText(Path.Combine(assetsAbs, o.vmatPath), sb.ToString());

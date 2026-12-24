@@ -17,7 +17,26 @@ namespace SboxExport
         public GameObject go;
         public Mesh mesh;
         public readonly List<Material> sourceMaterials = new List<Material>();
+        /// <summary>For each of those, its slot on the renderer, and the stand-in material it has in the FBX.</summary>
+        public readonly List<int> slots = new List<int>();
+        public readonly List<Material> standIns = new List<Material>();
         public int morphCount;
+        /// <summary>Outputs of the avatar's animator that all have to be on for it to show, besides those of its object.</summary>
+        public List<int> cutBy = new List<int>();
+        /// <summary>Triangles to cut out as meshes of their own, by those outputs; the first are the ones that stay.</summary>
+        internal List<KeyValuePair<List<int>, List<int>[]>> cuts;
+    }
+
+    /// <summary>A material slot that the avatar's menu gives other materials. It has a material of its own in the model, so only it changes.</summary>
+    public sealed class SboxSwap
+    {
+        public Renderer renderer;
+        public int slot;
+        public int output;
+        public Material source;
+        public Material standIn;
+        /// <summary>What it can be, in the order of the output's numbers. Null for no material.</summary>
+        public List<Material> choices;
     }
 
     public sealed class SboxRig
@@ -28,7 +47,11 @@ namespace SboxExport
         public readonly List<SboxMeshOut> meshes = new List<SboxMeshOut>();
         /// <summary>Source material -> stand-in material carrying the exported name.</summary>
         public readonly Dictionary<Material, Material> placeholders = new Dictionary<Material, Material>();
+        public readonly List<SboxSwap> swaps = new List<SboxSwap>();
+        public readonly SboxNameTable materialNames = new SboxNameTable();
         public readonly List<string> log = new List<string>();
+        /// <summary>Bones no mesh hangs on. The model names them, or s&box would leave them out.</summary>
+        public readonly List<string> looseBones = new List<string>();
         /// <summary>Highest vertex (export space, metres).</summary>
         public float topY;
         public Matrix4x4 rootInv;
@@ -46,8 +69,8 @@ namespace SboxExport
     {
         const int MaxInfluences = 4;
 
-        public static SboxRig Build(SboxAvatarInfo info, SboxExportSettings settings, SboxFace face,
-            Func<string, string> morphName, Scene scene, string modelName)
+        public static SboxRig Build(SboxAvatarInfo info, SboxExportSettings settings, SboxMorphs morphs, SboxToggles toggles,
+            Scene scene, string modelName)
         {
             var rig = new SboxRig();
             var root = info.root.transform;
@@ -57,24 +80,7 @@ namespace SboxExport
             var entries = settings.renderers.Where(e => e.include && e.renderer != null).ToList();
 
             // 1. Which transforms become bones.
-            var keep = new HashSet<Transform>();
-            foreach (var e in entries)
-            {
-                var smr = e.renderer as SkinnedMeshRenderer;
-                if (smr != null && smr.sharedMesh != null && smr.bones.Length > 0 && smr.sharedMesh.bindposes.Length == smr.bones.Length)
-                {
-                    var used = UsedBones(smr);
-                    foreach (var j in used) if (smr.bones[j] != null) keep.Add(smr.bones[j]);
-                    if (used.Count == 0) keep.Add(smr.rootBone != null ? smr.rootBone : smr.transform);
-                }
-                else keep.Add(PlacedBy(e.renderer, root));
-            }
-            foreach (var t in info.humanoid.Values) if (t != null) keep.Add(t);
-            if (info.leftEye != null) keep.Add(info.leftEye);
-            if (info.rightEye != null) keep.Add(info.rightEye);
-            foreach (var t in keep.ToList())
-                for (var p = t.parent; p != null && p != root; p = p.parent) keep.Add(p);
-            keep.Remove(root);
+            var keep = Bones(info, settings, toggles);
 
             // 2. New skeleton, parents first.
             rig.exportRoot = new GameObject(modelName);
@@ -106,10 +112,9 @@ namespace SboxExport
             // 3. Meshes.
             rig.topY = float.MinValue;
             var placeholderShader = Shader.Find("Standard") ?? Shader.Find("Unlit/Texture") ?? Shader.Find("Hidden/InternalErrorShader");
-            var materialNames = new SboxNameTable();
             foreach (var e in entries)
             {
-                var whole = BuildMesh(rig, info, e, face, morphName, boneIndex, settings);
+                var whole = BuildMesh(rig, info, e, morphs, toggles, boneIndex, settings);
                 if (whole == null) continue;
                 string wholeName = null;
                 foreach (var mo in Pieces(rig, whole))
@@ -124,18 +129,8 @@ namespace SboxExport
                     nsmr.sharedMesh = mo.mesh;
                     nsmr.bones = rig.bones.ToArray();
                     nsmr.rootBone = topBone;
-                    var mats = new Material[mo.sourceMaterials.Count];
-                    for (int i = 0; i < mats.Length; i++)
-                    {
-                        var src = mo.sourceMaterials[i];
-                        if (!rig.placeholders.TryGetValue(src, out var ph))
-                        {
-                            ph = new Material(placeholderShader) { name = materialNames.Take(SboxNames.File(src.name, "material")) };
-                            rig.placeholders[src] = ph;
-                        }
-                        mats[i] = ph;
-                    }
-                    nsmr.sharedMaterials = mats;
+                    for (int i = 0; i < mo.sourceMaterials.Count; i++) mo.standIns.Add(StandIn(rig, toggles, placeholderShader, e.renderer, mo.slots[i], mo.sourceMaterials[i]));
+                    nsmr.sharedMaterials = mo.standIns.ToArray();
                     nsmr.updateWhenOffscreen = true;
                     rig.meshes.Add(mo);
                 }
@@ -144,20 +139,166 @@ namespace SboxExport
             return rig;
         }
 
-        /// <summary>The mesh itself, or its pieces when it hangs on more bones than s&box can move in one mesh.</summary>
+        /// <summary>
+        /// Leaves each mesh with only the bones it hangs on, which halves a big avatar's file, and finds the bones no mesh
+        /// hangs on. The first mesh keeps every bone, so that all of them are bones in the file. Call this last: from here on
+        /// a mesh's bone numbers are its own, not those of <see cref="SboxRig.bones"/>.
+        /// </summary>
+        public static void KeepOwnBones(SboxRig rig)
+        {
+            int entries = 0;
+            var used = new HashSet<int>();
+            for (int m = 0; m < rig.meshes.Count; m++)
+            {
+                var mesh = rig.meshes[m].mesh;
+                var smr = rig.meshes[m].go.GetComponent<SkinnedMeshRenderer>();
+                var bones = smr.bones;
+                var own = UsedBones(mesh, bones.Length).OrderBy(i => i).ToArray();
+                used.UnionWith(own);
+                entries += own.Length;
+                if (m == 0) continue;
+                if (own.Length == 0) own = new[] { 0 };
+                var bindposes = mesh.bindposes;
+                var to = new int[bones.Length];
+                for (int i = 0; i < own.Length; i++) to[own[i]] = i;
+                var perVertex = mesh.GetBonesPerVertex().ToArray();
+                var weights = mesh.GetAllBoneWeights().ToArray();
+                for (int i = 0; i < weights.Length; i++) weights[i].boneIndex = to[weights[i].boneIndex];
+                using (var c = new Unity.Collections.NativeArray<byte>(perVertex, Unity.Collections.Allocator.Temp))
+                using (var w = new Unity.Collections.NativeArray<BoneWeight1>(weights, Unity.Collections.Allocator.Temp))
+                    mesh.SetBoneWeights(c, w);
+                mesh.bindposes = own.Select(i => bindposes[i]).ToArray();
+                smr.bones = own.Select(i => bones[i]).ToArray();
+            }
+            rig.looseBones.Clear();
+            for (int i = 0; i < rig.bones.Count; i++) if (!used.Contains(i)) rig.looseBones.Add(rig.bones[i].name);
+
+            // s&box keeps one table of the bones of all meshes, with room for 65,536 entries. With more, the last meshes move
+            // with other meshes' bones and look torn apart. The bones no mesh hangs on count for every mesh, and each mesh with
+            // blend shapes takes room for all of the model's, and for the mouth shapes of speech.
+            entries += rig.meshes.Count * rig.looseBones.Count;
+            var names = new HashSet<string>(rig.meshes.SelectMany(m => Enumerable.Range(0, m.mesh.blendShapeCount).Select(i => m.mesh.GetBlendShapeName(i))));
+            entries += rig.meshes.Count(m => m.mesh.blendShapeCount > 0) * (names.Count + 20);
+            if (entries > 65000)
+                rig.log.Add(SboxAvatarExporter.Warn + "This avatar has more meshes and blend shapes than s&box can keep track of (" + rig.meshes.Count + " meshes, " +
+                            names.Count + " blend shapes). Its last meshes may look torn apart there. Leave out meshes you don't need" +
+                            (names.Count > 300 ? ", or blend shapes" : "") + ".");
+        }
+
+        /// <summary>The objects that become bones: those that carry a mesh or belong to the body, and everything above them.</summary>
+        public static HashSet<Transform> Bones(SboxAvatarInfo info, SboxExportSettings settings, SboxToggles toggles)
+        {
+            var root = info.root.transform;
+            var keep = new HashSet<Transform>();
+            foreach (var e in settings.renderers.Where(e => e.include && e.renderer != null))
+            {
+                var smr = e.renderer as SkinnedMeshRenderer;
+                // (Unity copies the whole list each time it's asked for the bones.)
+                var bones = smr != null ? smr.bones : null;
+                if (smr != null && smr.sharedMesh != null && bones.Length > 0 && smr.sharedMesh.bindposes.Length == bones.Length)
+                {
+                    var used = UsedBones(smr.sharedMesh, bones.Length);
+                    foreach (var j in used) if (bones[j] != null) keep.Add(Carrier(bones[j], toggles));
+                    if (used.Count == 0) keep.Add(smr.rootBone != null ? smr.rootBone : smr.transform);
+                }
+                else keep.Add(PlacedBy(e.renderer, root));
+            }
+            foreach (var t in info.humanoid.Values) if (t != null) keep.Add(t);
+            if (info.leftEye != null) keep.Add(info.leftEye);
+            if (info.rightEye != null) keep.Add(info.rightEye);
+            foreach (var t in keep.ToList())
+                for (var p = t.parent; p != null && p != root; p = p.parent) keep.Add(p);
+            keep.Remove(root);
+            return keep;
+        }
+
+        /// <summary>The bone that carries what hangs on this one: itself, or the one above it for a bone that's only there to hide triangles.</summary>
+        static Transform Carrier(Transform bone, SboxToggles toggles)
+        {
+            while (bone.parent != null && toggles.IsHelper(bone)) bone = bone.parent;
+            return bone;
+        }
+
+        /// <summary>The material a slot has in the FBX. Slots with the same material share it, but one that can be given others has its own.</summary>
+        static Material StandIn(SboxRig rig, SboxToggles toggles, Shader shader, Renderer renderer, int slot, Material source)
+        {
+            int output = toggles.SwapOutput(renderer, slot);
+            if (output >= 0)
+            {
+                var swap = rig.swaps.FirstOrDefault(x => x.renderer == renderer && x.slot == slot);
+                if (swap == null)
+                {
+                    swap = new SboxSwap { renderer = renderer, slot = slot, output = output, source = source, choices = toggles.Choices(renderer, slot) };
+                    swap.standIn = new Material(shader) { name = rig.materialNames.Take(SboxNames.File(source.name + " on " + renderer.name, "material")) };
+                    rig.swaps.Add(swap);
+                }
+                return swap.standIn;
+            }
+            if (!rig.placeholders.TryGetValue(source, out var ph))
+            {
+                ph = new Material(shader) { name = rig.materialNames.Take(SboxNames.File(source.name, "material")) };
+                rig.placeholders[source] = ph;
+            }
+            return ph;
+        }
+
+        /// <summary>
+        /// The mesh itself, or its pieces: when the avatar's menu hides some of its triangles on their own, or when it hangs
+        /// on more bones than s&box can move in one mesh.
+        /// </summary>
         static List<SboxMeshOut> Pieces(SboxRig rig, SboxMeshOut whole)
         {
-            var cut = SboxMeshSplit.Split(whole.mesh);
-            if (cut == null) return new List<SboxMeshOut> { whole };
-            rig.log.Add(whole.entry.path + ": it hangs on " + SboxMeshSplit.CountBones(whole.mesh) + " bones, and s&box moves at most 255 in one mesh, " +
-                        "so it was cut into " + cut.Count + " meshes. They look and switch as one.");
-            UnityEngine.Object.DestroyImmediate(whole.mesh);
-            return cut.Select(piece =>
+            var list = new List<SboxMeshOut>();
+            if (whole.cuts == null) list.Add(whole);
+            else
             {
-                var mo = new SboxMeshOut { entry = whole.entry, mesh = piece.mesh, morphCount = piece.morphCount };
-                mo.sourceMaterials.AddRange(piece.subMeshes.Select(s => whole.sourceMaterials[s]));
-                return mo;
+                var pieces = SboxMeshSplit.Make(whole.mesh, whole.cuts.Select(c => c.Value).ToList());
+                for (int i = 0; i < pieces.Count; i++) list.Add(PieceOf(whole, pieces[i], whole.cuts[i].Key));
+                UnityEngine.Object.DestroyImmediate(whole.mesh);
+            }
+            return list.SelectMany(part =>
+            {
+                var cut = SboxMeshSplit.Split(part.mesh);
+                if (cut == null) return new List<SboxMeshOut> { part };
+                rig.log.Add(part.entry.path + ": it hangs on " + SboxMeshSplit.CountBones(part.mesh) + " bones, and s&box moves at most 255 in one mesh, " +
+                            "so it was cut into " + cut.Count + " meshes. They look and switch as one.");
+                UnityEngine.Object.DestroyImmediate(part.mesh);
+                return cut.Select(piece => PieceOf(part, piece, part.cutBy)).ToList();
             }).ToList();
+        }
+
+        static SboxMeshOut PieceOf(SboxMeshOut whole, SboxMeshSplit.Piece piece, List<int> cutBy)
+        {
+            var mo = new SboxMeshOut { entry = whole.entry, mesh = piece.mesh, morphCount = piece.morphCount, cutBy = cutBy };
+            mo.sourceMaterials.AddRange(piece.subMeshes.Select(s => whole.sourceMaterials[s]));
+            mo.slots.AddRange(piece.subMeshes.Select(s => whole.slots[s]));
+            return mo;
+        }
+
+        /// <summary>
+        /// Sorts a mesh's triangles by the outputs that hide them. Null when nothing does. Triangles that never show are
+        /// left out.
+        /// </summary>
+        static List<KeyValuePair<List<int>, List<int>[]>> Cuts(List<int[]> triangles, HashSet<int>[] hidden)
+        {
+            var plain = new KeyValuePair<List<int>, List<int>[]>(new List<int>(), new List<int>[triangles.Count]);
+            var all = new Dictionary<string, KeyValuePair<List<int>, List<int>[]>> { [""] = plain };
+            var by = new HashSet<int>();
+            for (int s = 0; s < triangles.Count; s++)
+            {
+                var tri = triangles[s];
+                for (int i = 0; i + 2 < tri.Length; i += 3)
+                {
+                    by.Clear();
+                    for (int c = 0; c < 3; c++) if (hidden[tri[i + c]] != null) by.UnionWith(hidden[tri[i + c]]);
+                    if (by.Contains(-1)) continue;
+                    var key = by.Count == 0 ? "" : string.Join(",", by.OrderBy(x => x));
+                    if (!all.TryGetValue(key, out var group)) all[key] = group = new KeyValuePair<List<int>, List<int>[]>(by.OrderBy(x => x).ToList(), new List<int>[triangles.Count]);
+                    var list = group.Value[s] ?? (group.Value[s] = new List<int>());
+                    list.Add(tri[i]); list.Add(tri[i + 1]); list.Add(tri[i + 2]);
+                }
+            }
+            return all.Values.Where(g => g.Value.Any(x => x != null)).ToList();
         }
 
         static int Depth(Transform t) { int d = 0; for (var p = t.parent; p != null; p = p.parent) d++; return d; }
@@ -169,18 +310,20 @@ namespace SboxExport
         static Transform PlacedBy(Renderer r, Transform root) =>
             r is SkinnedMeshRenderer smr && smr.rootBone != null && smr.rootBone.IsChildOf(root) ? smr.rootBone : r.transform;
 
-        static HashSet<int> UsedBones(SkinnedMeshRenderer smr)
+        static HashSet<int> UsedBones(Mesh mesh, int bones)
         {
-            var used = new HashSet<int>();
-            var mesh = smr.sharedMesh;
+            var used = new bool[bones];
             var weights = mesh.GetAllBoneWeights();
             for (int i = 0; i < weights.Length; i++)
-                if (weights[i].weight > 0f && weights[i].boneIndex < smr.bones.Length) used.Add(weights[i].boneIndex);
-            return used;
+            {
+                var w = weights[i];
+                if (w.weight > 0f && w.boneIndex < bones) used[w.boneIndex] = true;
+            }
+            return new HashSet<int>(Enumerable.Range(0, bones).Where(i => used[i]));
         }
 
-        static SboxMeshOut BuildMesh(SboxRig rig, SboxAvatarInfo info, SboxRendererEntry e, SboxFace face,
-            Func<string, string> morphName, Dictionary<Transform, int> boneIndex, SboxExportSettings settings)
+        static SboxMeshOut BuildMesh(SboxRig rig, SboxAvatarInfo info, SboxRendererEntry e, SboxMorphs morphs, SboxToggles toggles,
+            Dictionary<Transform, int> boneIndex, SboxExportSettings settings)
         {
             var r = e.renderer;
             var smr = r as SkinnedMeshRenderer;
@@ -199,6 +342,7 @@ namespace SboxExport
                 if (m == null) continue;
                 subs.Add(s);
                 mo.sourceMaterials.Add(m);
+                mo.slots.Add(s);
             }
             if (subs.Count == 0) { rig.log.Add("Skipped " + e.path + ": no sub-mesh with a material."); return null; }
             if (mats.Length > src.subMeshCount)
@@ -224,8 +368,7 @@ namespace SboxExport
                 for (int s = 0; s < src.blendShapeCount; s++)
                 {
                     var name = src.GetBlendShapeName(s);
-                    bool keepIt = (settings.keepAllBlendShapes || face.keep.Contains(name)) && morphName(name) != null;
-                    if (keepIt && SboxFace.ShapeHasDeltas(src, s)) { kept.Add(s); continue; }
+                    if (morphs.Get(smr, name) != null && SboxFace.ShapeHasDeltas(src, s)) { kept.Add(s); continue; }
                     float set = smr.GetBlendShapeWeight(s), w = SboxFace.Held(src, s, set);
                     if (Mathf.Abs(set - w) > 0.01f) held.Add("'" + name + "' " + Short(set) + " -> " + Short(w));
                     if (Mathf.Abs(w) < 1e-4f) continue;
@@ -282,6 +425,9 @@ namespace SboxExport
             int[] newIndex;
             bool skinned = smr != null && smr.bones.Length > 0 && src.bindposes.Length == smr.bones.Length;
             int fallback;
+            // Bones that are only there to hide what hangs on them: for each, the output that shows it.
+            int?[] cutter = null;
+            HashSet<int>[] hidden = null;
             if (skinned)
             {
                 var bones = smr.bones;
@@ -291,7 +437,13 @@ namespace SboxExport
                 fallback = -1;
                 for (int j = 0; j < bones.Length; j++)
                 {
-                    if (bones[j] != null && rig.boneMap.TryGetValue(bones[j], out var nb))
+                    var cut = toggles.Cut(bones[j]);
+                    if (cut != null && cut != -2)
+                    {
+                        if (cutter == null) { cutter = new int?[bones.Length]; hidden = new HashSet<int>[vc]; }
+                        cutter[j] = cut;
+                    }
+                    if (bones[j] != null && rig.boneMap.TryGetValue(Carrier(bones[j], toggles), out var nb))
                     {
                         skin[j] = rig.rootInv * bones[j].localToWorldMatrix * bp[j];
                         newIndex[j] = boneIndex[nb];
@@ -338,6 +490,7 @@ namespace SboxExport
                     {
                         var w = bw[cursor + k];
                         if (w.weight <= 0f || w.boneIndex >= skin.Length) continue;
+                        if (cutter != null && cutter[w.boneIndex] != null) (hidden[i] ?? (hidden[i] = new HashSet<int>())).Add(cutter[w.boneIndex].Value);
                         AddScaled(ref acc, skin[w.boneIndex], w.weight);
                         total += w.weight;
                         Merge(tmp, newIndex[w.boneIndex], w.weight);
@@ -398,6 +551,7 @@ namespace SboxExport
                     for (int i = 0; i + 2 < tri.Length; i += 3) { int x = tri[i]; tri[i] = tri[i + 1]; tri[i + 1] = x; }
                 mesh.SetTriangles(tri, k, false);
             }
+            if (hidden != null) mo.cuts = Cuts(triangles, hidden);
             if (lost > 0) rig.log.Add(SboxAvatarExporter.Warn + e.path + ": " + lost + " vertices have no valid position. Check the mesh in Unity.");
 
             using (var bpvOut = new Unity.Collections.NativeArray<byte>(bonesPerVertex, Unity.Collections.Allocator.Temp))
@@ -411,7 +565,7 @@ namespace SboxExport
             var moved = calc != null ? new Vector3[vc] : null;
             foreach (var s in kept)
             {
-                var name = morphName(src.GetBlendShapeName(s));
+                var name = morphs.Get(smr, src.GetBlendShapeName(s)).name;
                 int frames = src.GetBlendShapeFrameCount(s);
                 float full = SboxFace.Full(src, s);
                 float lastWeight = float.MinValue;

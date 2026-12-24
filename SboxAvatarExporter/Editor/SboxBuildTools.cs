@@ -104,18 +104,10 @@ namespace SboxExport
             b.tempBefore = TempSnapshot();
             try
             {
-                // Next to the avatar, so the copy has the same place and scale in the world.
-                var copy = Object.Instantiate(avatar, avatar.transform.parent, true);
-                if (avatar.transform.parent == null && copy.scene != avatar.scene) SceneManager.MoveGameObjectToScene(copy, avatar.scene);
-                copy.name = avatar.name;
-                copy.SetActive(true);
-                b.root = copy;
+                var copy = b.root = CopyOf(avatar);
 
                 // Pair the renderers and objects up before the tools move, merge or remove anything.
-                var mine = avatar.GetComponentsInChildren<Renderer>(true);
-                var theirs = copy.GetComponentsInChildren<Renderer>(true);
-                var pair = new Dictionary<Renderer, Renderer>();
-                for (int i = 0; i < mine.Length && i < theirs.Length; i++) pair[mine[i]] = theirs[i];
+                var pair = Pairs(avatar, copy);
                 var myObjects = avatar.GetComponentsInChildren<Transform>(true);
                 var theirObjects = copy.GetComponentsInChildren<Transform>(true);
                 var twin = new Dictionary<Transform, Transform>();
@@ -186,6 +178,39 @@ namespace SboxExport
             return b;
         }
 
+        /// <summary>A plain copy of the avatar, for when the build tools don't run: the export changes things on it, and never on the avatar itself.</summary>
+        public static SboxBuiltAvatar Copy(GameObject avatar, List<SboxRendererEntry> entries)
+        {
+            var b = new SboxBuiltAvatar { root = CopyOf(avatar), entries = new List<SboxRendererEntry>() };
+            var pair = Pairs(avatar, b.root);
+            foreach (var e in entries)
+            {
+                var c = e.Copy();
+                c.renderer = e.renderer != null && pair.TryGetValue(e.renderer, out var r) ? r : null;
+                b.entries.Add(c);
+            }
+            return b;
+        }
+
+        static GameObject CopyOf(GameObject avatar)
+        {
+            // Next to the avatar, so the copy has the same place and scale in the world.
+            var copy = Object.Instantiate(avatar, avatar.transform.parent, true);
+            if (avatar.transform.parent == null && copy.scene != avatar.scene) SceneManager.MoveGameObjectToScene(copy, avatar.scene);
+            copy.name = avatar.name;
+            copy.SetActive(true);
+            return copy;
+        }
+
+        static Dictionary<Renderer, Renderer> Pairs(GameObject avatar, GameObject copy)
+        {
+            var mine = avatar.GetComponentsInChildren<Renderer>(true);
+            var theirs = copy.GetComponentsInChildren<Renderer>(true);
+            var pair = new Dictionary<Renderer, Renderer>();
+            for (int i = 0; i < mine.Length && i < theirs.Length; i++) pair[mine[i]] = theirs[i];
+            return pair;
+        }
+
         /// <summary>
         /// The tools set each toggle's starting state (Modular Avatar's Object Toggles apply their menu defaults), so the
         /// copy starts as VRChat shows the avatar. Parts still as the scan made them follow it, and an outfit's mesh the
@@ -218,7 +243,7 @@ namespace SboxExport
                 bool on = On(mesh, avatar.transform) && c.renderer.enabled;
                 if (c.toggle && c.defaultOn == c.scannedOn && on != c.defaultOn)
                 {
-                    c.defaultOn = on;
+                    c.defaultOn = c.scannedOn = on;
                     turned.Add(c.group + (on ? " on" : " off"));
                 }
             }

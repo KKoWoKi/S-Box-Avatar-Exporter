@@ -40,13 +40,14 @@ namespace SboxExport
             public string bone;      // null for a tip
             public int parent = -1;
             public Vector3 world;    // Unity world position in the scene's current pose (the export's rest pose)
-            public float dist;       // distance from the chain's root along the chain
+            public int depth;        // how many bones it is from the PhysBone's root
         }
 
         /// <param name="partOfMesh">Mesh node name to the part (body group) it belongs to; meshes not in it are always shown.</param>
         /// <param name="partsShown">The parts that start shown.</param>
-        public static Output Collect(SboxAvatarInfo info, SboxRig rig, Dictionary<string, string> partOfMesh = null,
-            ICollection<string> partsShown = null)
+        /// <param name="toggles">What the avatar's menu switches.</param>
+        public static Output Collect(SboxAvatarInfo info, SboxRig rig, Dictionary<string, string> partOfMesh,
+            ICollection<string> partsShown, SboxToggles toggles)
         {
             var o = new Output();
             var root = info.root.transform;
@@ -61,9 +62,16 @@ namespace SboxExport
             // A PhysBone on a switched-off object counts when everything it moves is in parts that start hidden: in VRChat
             // it's then switched on with them (an outfit), and here it rests while they're hidden. Otherwise it stays off,
             // as it starts in VRChat. A switched-off PhysBone component, or an EditorOnly one, doesn't count.
-            bool Usable(Component c) => (!(c is Behaviour b) || b.enabled) && !EditorOnly(c.transform, root);
+            // The avatar's menu may switch either: then it's in use, and "On" says when.
+            List<int> Switches(Component c, out bool never)
+            {
+                never = false;
+                return c is Behaviour b ? toggles.Switches(b, out never) : new List<int>();
+            }
+            bool Switched(Component c) => Switches(c, out bool never).Count > 0 && !never;
+            bool Usable(Component c) => (!(c is Behaviour b) || b.enabled || Switched(c)) && !EditorOnly(c.transform, root);
             // The avatar itself may be switched off in the scene (several avatars in one scene), so only what's below it counts.
-            bool Shown(Component c) => info.IsActiveUnderRoot(c.transform);
+            bool Shown(Component c) => info.IsActiveUnderRoot(c.transform) || Switched(c);
             // The bones the player's animation moves in s&box, and with everything above them, the bones that carry the body.
             // (The jaw and eyes are humanoid bones too, but nothing moves those there.)
             var body = new HashSet<Transform>(info.humanoid.Where(kv => kv.Value != null && kv.Key != HumanBodyBones.Jaw &&
@@ -97,6 +105,7 @@ namespace SboxExport
                                 ", \"Bone\": " + SboxIO.Json(bone) +
                                 ", \"Shape\": " + Int(so, "shapeType") +
                                 ", \"Inside\": " + (Bool(so, "insideBounds") ? "true" : "false") +
+                                ", \"TipsOnly\": " + (Bool(so, "bonesAsSpheres") ? "true" : "false") +
                                 ", \"Radius\": " + SboxIO.JsonFloat(Float(so, "radius") * scale) +
                                 ", \"Height\": " + SboxIO.JsonFloat(Float(so, "height") * scale) +
                                 ", \"Position\": " + V3(Point(rig.rootInv.MultiplyPoint3x4(center))) +
@@ -114,16 +123,23 @@ namespace SboxExport
             foreach (var skipped in physBones.Where(pb => !Usable(pb))) left.Add("switched off or EditorOnly", PathOf(skipped.transform, root));
 
             var roots = new HashSet<Transform>(entries.Select(e => e.root));
-            var claimed = new HashSet<Transform>();
-            var exported = new Dictionary<Transform, string>();   // chain root -> settings of the PhysBone used for it
+            // Which PhysBones have a bone, by the switches each needs. Outfits often bring their own for the same bones (a chest
+            // or a tail), each for while it's worn.
+            var claimed = new Dictionary<Transform, List<List<int>>>();
+            var exported = new Dictionary<Transform, List<KeyValuePair<string, List<int>>>>();   // chain root -> settings of the PhysBones used for it, and their switches
             foreach (var e in entries)
             {
                 var so = e.so;
                 string label = PathOf(e.pb.transform, root);
                 if (rig.BoneName(e.root) == null) { left.Add("on bones no exported mesh uses", label); continue; }
-                bool second = exported.TryGetValue(e.root, out var first);
+                var on = Switched(e.pb) ? Switches(e.pb, out _) : new List<int>();
+                // One that's always on when this one is comes before it.
+                bool Before(List<int> other) => other.All(on.Contains);
+                bool Taken(Transform t) => claimed.TryGetValue(t, out var by) && by.Any(Before);
+                if (!exported.TryGetValue(e.root, out var same)) exported[e.root] = same = new List<KeyValuePair<string, List<int>>>();
+                bool second = same.Any(x => Before(x.Value));
                 // Avatars often carry the same PhysBone twice on the same bones; the first one is used.
-                if (second && first == Settings(so)) { left.Add("exact copies of another on the same bones", label); continue; }
+                if (same.Any(x => Before(x.Value) && x.Key == Settings(so))) { left.Add("exact copies of another on the same bones", label); continue; }
 
                 var ignored = new HashSet<Transform>(Objs<Transform>(so, "ignoreTransforms").Where(t => t != null));
                 var endpoint = Vec(so, "endpointPosition");
@@ -140,7 +156,7 @@ namespace SboxExport
                     foreach (Transform child in t)
                     {
                         if (Stops(child) || rig.BoneName(child) == null) continue;
-                        if (carriesBody.Contains(child) || claimed.Contains(child)) Branches(child);
+                        if (carriesBody.Contains(child) || Taken(child)) Branches(child);
                         else starts.Add(child);
                     }
                 }
@@ -149,46 +165,46 @@ namespace SboxExport
 
                 List<Particle> particles = null;
                 HashSet<Transform> mine = null;
-                void Add(Transform t, int parent, float dist)
+                void Add(Transform t, int parent, int depth)
                 {
                     string bone = rig.BoneName(t);
                     if (bone == null)
                     {
                         // Not exported (no skin weights, usually a chain's end bone): still sets the direction of its parent.
-                        if (parent >= 0) particles.Add(new Particle { t = t, parent = parent, world = t.position, dist = dist });
+                        if (parent >= 0) particles.Add(new Particle { t = t, parent = parent, world = t.position, depth = depth });
                         return;
                     }
 
                     mine.Add(t);
                     int me = particles.Count;
-                    particles.Add(new Particle { t = t, bone = bone, parent = parent, world = t.position, dist = dist });
+                    particles.Add(new Particle { t = t, bone = bone, parent = parent, world = t.position, depth = depth });
                     bool last = true;
                     foreach (Transform child in t)
                     {
-                        if (Stops(child) || claimed.Contains(child)) continue;
+                        if (Stops(child) || Taken(child) || toggles.IsHelper(child)) continue;
                         last = false;
-                        Add(child, me, dist + Vector3.Distance(child.position, t.position));
+                        Add(child, me, depth + 1);
                     }
                     if (last && endpoint != Vector3.zero)
                     {
-                        var tip = t.TransformPoint(endpoint);
-                        particles.Add(new Particle { t = t, parent = me, world = tip, dist = dist + Vector3.Distance(tip, t.position) });
+                        particles.Add(new Particle { t = t, parent = me, world = t.TransformPoint(endpoint), depth = depth + 1 });
                     }
                 }
 
-                // Curves run from the PhysBone's root (0) to the farthest point below it (1), whichever chain that's in.
+                // Curves run from the PhysBone's root (0) to its deepest bone (1), whichever chain that's in. VRChat counts bones for
+                // that, however long they are.
                 var chains = new List<List<Particle>>();
                 var bones = new List<HashSet<Transform>>();
-                float longest = 0.0001f;
+                int deepest = 1;
                 foreach (var start in starts)
                 {
-                    float from = 0f;
-                    for (var t = start; t != e.root; t = t.parent) from += Vector3.Distance(t.position, t.parent.position);
+                    int from = 0;
+                    for (var t = start; t != e.root; t = t.parent) from++;
                     particles = new List<Particle>();
                     mine = new HashSet<Transform>();
                     Add(start, -1, from);
                     if (particles.Count < 2) continue;
-                    foreach (var p in particles) longest = Mathf.Max(longest, p.dist);
+                    foreach (var p in particles) deepest = Mathf.Max(deepest, p.depth);
                     chains.Add(particles);
                     bones.Add(mine);
                 }
@@ -208,12 +224,16 @@ namespace SboxExport
                         if (p.bone != null && partsBelow.TryGetValue(p.bone, out var ps)) parts.UnionWith(ps);
                     bool resting = parts.Count > 0 && !parts.Contains("");
                     if (!Shown(e.pb) && !(resting && (partsShown == null || !parts.Any(partsShown.Contains)))) continue;
-                    claimed.UnionWith(bones[i]);
-                    Write(e.pb, so, split ? label + " (" + SboxNames.Unmangle(chains[i][0].t.name) + ")" : label, chains[i], longest, split, resting ? parts : null);
+                    foreach (var b in bones[i])
+                    {
+                        if (!claimed.TryGetValue(b, out var by)) claimed[b] = by = new List<List<int>>();
+                        by.Add(on);
+                    }
+                    Write(e.pb, so, split ? label + " (" + SboxNames.Unmangle(chains[i][0].t.name) + ")" : label, chains[i], deepest, resting ? parts : null, on);
                     written++;
                 }
                 if (written == 0) { left.Add("switched off in the scene while the part they move is shown", label); continue; }
-                if (!second) exported[e.root] = Settings(so);
+                if (!second) same.Add(new KeyValuePair<string, List<int>>(Settings(so), on));
                 if (split && !second)
                     o.log.Add("PhysBone " + label + ": starts at " + SboxNames.Unmangle(e.root.name) + ", which moves with the body, so " +
                               (written == 1 ? "the branch below it sways" : "each of the " + written + " branches below it sways") + " on its own.");
@@ -223,7 +243,7 @@ namespace SboxExport
             leftColliders.WriteTo(o.log, "PhysBone collider");
             return o;
 
-            void Write(Component pb, SerializedObject so, string name, List<Particle> particles, float longest, bool split, HashSet<string> parts)
+            void Write(Component pb, SerializedObject so, string name, List<Particle> particles, int deepest, HashSet<string> parts, List<int> on)
             {
                 float radiusScale = MaxAbs(pb.transform.lossyScale) * InchesPerMeter;
                 var limitRotation = Vec(so, "limitRotation");
@@ -231,11 +251,16 @@ namespace SboxExport
                 for (int i = 0; i < particles.Count; i++)
                 {
                     var p = particles[i];
-                    float x = p.dist / longest;
+                    // Where on the curves: the thickness is that of the point, everything else belongs to the bone that turns, which
+                    // starts at the point above. The last ones to turn are at the end.
+                    float at = p.depth / (float)deepest;
+                    float x = i > 0 && deepest > 1 ? particles[p.parent].depth / (float)(deepest - 1) : 0f;
                     var line = new StringBuilder();
                     line.Append("        { \"Bone\": ").Append(SboxIO.Json(p.bone ?? ""))
                         .Append(", \"Parent\": ").Append(p.parent)
-                        .Append(", \"Position\": ").Append(V3(Point(rig.rootInv.MultiplyPoint3x4(p.world))));
+                        .Append(", \"Position\": ").Append(V3(Point(rig.rootInv.MultiplyPoint3x4(p.world))))
+                        // The root has one too: the bone below it gets thicker or thinner from there.
+                        .Append(", \"Radius\": ").Append(Num(Mathf.Max(0f, Curved(so, "radius", at)) * radiusScale));
                     if (i > 0)
                     {
                         line.Append(", \"Pull\": ").Append(Num(Curved(so, "pull", x)))
@@ -244,24 +269,20 @@ namespace SboxExport
                             .Append(", \"Gravity\": ").Append(Num(Curved(so, "gravity", x)))
                             .Append(", \"GravityFalloff\": ").Append(Num(Curved(so, "gravityFalloff", x)))
                             .Append(", \"Immobile\": ").Append(Num(Curved(so, "immobile", x)))
-                            .Append(", \"Radius\": ").Append(Num(Mathf.Max(0f, Curved(so, "radius", x)) * radiusScale))
                             .Append(", \"MaxAngle\": ").Append(Num(Curved(so, "maxAngleX", x)))
                             .Append(", \"MaxAngleZ\": ").Append(Num(Curved(so, "maxAngleZ", x)));
 
-                        // The limit's frame, in the parent bone's space: Y along the bone at rest, turned by the limit's rotation.
+                        // The limit's frame, in the parent bone's space: up, turned the shortest way to point along the
+                        // bone, then the limit's rotation (around X, then Y, then Z, as VRChat takes it).
                         var parent = particles[p.parent].t;
                         var rest = p.world - particles[p.parent].world;
-                        var y = rest.sqrMagnitude > 1e-12f ? parent.InverseTransformDirection(rest).normalized : Vector3.up;
-                        var xAxis = Vector3.right - y * Vector3.Dot(Vector3.right, y);
-                        if (xAxis.sqrMagnitude < 1e-6f) xAxis = Vector3.forward - y * Vector3.Dot(Vector3.forward, y);
-                        xAxis.Normalize();
-                        var z = Vector3.Cross(xAxis, y);
-                        var turn = Quaternion.Euler(limitRotation.x * CurveAt(so, "limitRotationXCurve", x),
-                                                    limitRotation.y * CurveAt(so, "limitRotationYCurve", x),
-                                                    limitRotation.z * CurveAt(so, "limitRotationZCurve", x));
-                        Vector3 InFrame(Vector3 v) => xAxis * v.x + y * v.y + z * v.z;
-                        var limitAxis = parent.TransformDirection(InFrame(turn * Vector3.up));
-                        var limitRight = parent.TransformDirection(InFrame(turn * Vector3.right));
+                        var along = rest.sqrMagnitude > 1e-12f ? parent.InverseTransformDirection(rest).normalized : Vector3.up;
+                        var frame = (along.y < -0.99999f ? Quaternion.AngleAxis(180f, Vector3.right) : Quaternion.FromToRotation(Vector3.up, along)) *
+                                    Quaternion.AngleAxis(limitRotation.z * CurveAt(so, "limitRotationZCurve", x), Vector3.forward) *
+                                    Quaternion.AngleAxis(limitRotation.y * CurveAt(so, "limitRotationYCurve", x), Vector3.up) *
+                                    Quaternion.AngleAxis(limitRotation.x * CurveAt(so, "limitRotationXCurve", x), Vector3.right);
+                        var limitAxis = parent.TransformDirection(frame * Vector3.up);
+                        var limitRight = parent.TransformDirection(frame * Vector3.right);
                         line.Append(", \"LimitAxis\": ").Append(V3(Dir(rig.rootRotInv * limitAxis)))
                             .Append(", \"LimitRight\": ").Append(V3(Dir(rig.rootRotInv * limitRight)));
                     }
@@ -272,17 +293,47 @@ namespace SboxExport
                 var colliders = Objs<Component>(so, "colliders").Where(c => c != null && colliderIndex.ContainsKey(c)).Select(c => colliderIndex[c].ToString()).Distinct();
                 o.particles += particles.Count;
                 o.chains.Add("    {\n      \"Name\": " + SboxIO.Json(name) +
-                             ",\n      \"Integration\": " + Int(so, "integrationType") +
-                             // Multi-Child Type is about the PhysBone's own root. A fork farther along takes the average (2).
-                             ", \"MultiChild\": " + (split ? 2 : Int(so, "multiChildType")) +
+                             ",\n      \"Version\": " + Int(so, "version", 1) +
+                             ", \"Integration\": " + Int(so, "integrationType") +
+                             ", \"MultiChild\": " + Int(so, "multiChildType") +
                              ", \"Limit\": " + Int(so, "limitType") +
                              ", \"ImmobileType\": " + Int(so, "immobileType") +
                              ", \"AllowCollision\": " + Int(so, "allowCollision", 1) +
                              ", \"AllowGrabbing\": " + Int(so, "allowGrabbing", 1) +
+                             (Bool(so, "isAnimated") && particles.Any(p => p.bone != null && toggles.Turns(p.t)) ? ", \"Animated\": true" : "") +
                              ",\n      \"Colliders\": [ " + string.Join(", ", colliders) + " ]" +
                              (parts != null ? ",\n      \"Parts\": [ " + string.Join(", ", parts.OrderBy(x => x).Select(SboxIO.Json)) + " ]" : "") +
+                             (on.Count > 0 ? ",\n      \"On\": [ " + string.Join(", ", on) + " ]" : "") +
                              ",\n      \"Particles\": [\n" + string.Join(",\n", lines) + "\n      ]\n    }");
             }
+        }
+
+        /// <summary>
+        /// The bones that only their PhysBones turn, whatever an animation does to them: VRChat puts a PhysBone's bones back
+        /// to where they rest in every frame, unless it's marked "Is Animated". (Their size still counts.) PhysBones that are
+        /// switched off, or that an animation can switch off (<paramref name="switched"/>), leave their bones to it.
+        /// </summary>
+        public static HashSet<Transform> Still(Transform root, HashSet<UnityEngine.Object> switched)
+        {
+            var still = new HashSet<Transform>();
+            var physBones = root.GetComponentsInChildren<Component>(true).Where(c => c != null && c.GetType().Name == "VRCPhysBone")
+                .Select(c => new { c, so = new SerializedObject(c) }).Select(x => new { x.c, x.so, start = Obj<Transform>(x.so, "rootTransform") ?? x.c.transform }).ToList();
+            var starts = new HashSet<Transform>(physBones.Select(x => x.start));
+            foreach (var x in physBones)
+            {
+                if (Bool(x.so, "isAnimated") || !(x.c is Behaviour b) || !b.enabled || switched.Contains(x.c)) continue;
+                bool off = false;
+                for (var t = x.c.transform; t != null && t != root; t = t.parent) off |= !t.gameObject.activeSelf || switched.Contains(t.gameObject);
+                if (off) continue;
+                var ignored = new HashSet<Transform>(Objs<Transform>(x.so, "ignoreTransforms").Where(t => t != null));
+                void Below(Transform t)
+                {
+                    if (ignored.Contains(t) || t != x.start && starts.Contains(t) || !still.Add(t)) return;
+                    foreach (Transform child in t) Below(child);
+                }
+                Below(x.start);
+            }
+            return still;
         }
 
         /// <summary>

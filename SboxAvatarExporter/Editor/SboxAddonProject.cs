@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -62,6 +63,14 @@ namespace SboxExport
         {
             var found = Regex.Match(ProjectText(folder), "\"" + FolderIdKey + "\"\\s*:\\s*\"([a-z0-9_]+)\"");
             return found.Success ? found.Groups[1].Value : "";
+        }
+
+        /// <summary>The names of the avatars a project holds.</summary>
+        public static List<string> Avatars(string folder)
+        {
+            var assets = Path.Combine(folder, "Assets");
+            if (!Directory.Exists(assets)) return new List<string>();
+            return Directory.GetFiles(assets, "*.vrcav", SearchOption.AllDirectories).Select(Path.GetFileNameWithoutExtension).Distinct().ToList();
         }
 
         static string ProjectText(string folder)
@@ -175,7 +184,8 @@ namespace SboxExport
             "game whose host has both add-ons enabled.\n" +
             "\n" +
             "To put it on the Steam Workshop:\n" +
-            "1. Open " + ident + ".sbproj in the s&box editor.\n" +
+            "1. Open " + ident + ".sbproj in the s&box editor. That takes a few minutes. Its window freezes now and then\n" +
+            "   while it loads, and may say \"Not responding\": leave it alone, it usually comes back by itself.\n" +
             "2. In Project Settings, set Organization Ident to your sbox.game organisation, if it says \"local\".\n" +
             "   That menu can make one for you (Create New Organisation).\n" +
             "3. Click the project's name in the editor's title bar, then Publish.. (not Publish Asset Pack from a\n" +
