@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (not released yet)
+## 0.5.0
 
 Export an avatar again to get these. Its menu needs the newest VRC Avatar Foundation: restart s&box so Steam gets it.
 
