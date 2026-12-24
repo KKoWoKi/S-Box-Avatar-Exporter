@@ -5,6 +5,20 @@ using System.Text;
 
 namespace SboxExport
 {
+    /// <summary>For work that takes a moment on every avatar known, and shouldn't hold up an export on any other.</summary>
+    public sealed class SboxTimeLimit
+    {
+        /// <summary>Thrown when the time is up.</summary>
+        public sealed class Over : Exception { }
+
+        readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        readonly long most;
+
+        public SboxTimeLimit(float seconds) { most = (long)(seconds * 1000f); }
+
+        public void Check() { if (clock.ElapsedMilliseconds > most) throw new Over(); }
+    }
+
     /// <summary>The numbers a parameter can have: some single ones, and at most one stretch.</summary>
     public sealed class SboxPossible
     {
@@ -63,6 +77,23 @@ namespace SboxExport
             }
         }
 
+        /// <summary>Whether one condition can hold.</summary>
+        public bool Can(int comparison, float with)
+        {
+            if (points.Count == 0 && !IsStretch) return false;
+            switch (comparison)
+            {
+                case 0: return Low != 0f || High != 0f;
+                case 1: return Has(0f);
+                case 2: return High > with;
+                case 3: return Low < with;
+                case 4: return Has(with);
+                default: return Low != with || High != with;
+            }
+        }
+
+        bool Has(float value) => value >= low && value <= high || points.Contains(value);
+
         /// <summary>Whether all the conditions on this parameter can hold at once.</summary>
         public bool Can(List<float> conditions, int parameter)
         {
@@ -79,9 +110,15 @@ namespace SboxExport
         /// <summary>Whether a condition always holds.</summary>
         public bool Must(int comparison, float with)
         {
-            var conditions = new List<float> { 0f, comparison, with };
-            foreach (var value in Candidates(conditions, 0)) if (!Holds(value, comparison, with)) return false;
-            return true;
+            switch (comparison)
+            {
+                case 0: return !Can(1, 0f);
+                case 1: return !Can(0, 0f);
+                case 2: return !(Low <= with);
+                case 3: return !(High >= with);
+                case 4: return !Can(5, with);
+                default: return !Can(4, with);
+            }
         }
 
         /// <summary>Whether it's always this number.</summary>
@@ -118,25 +155,35 @@ namespace SboxExport
         readonly int[] from;                  // per output, the lowest layer that matters: those above always hide the ones below it
         readonly Dictionary<int, bool[]> alive = new Dictionary<int, bool[]>();
         readonly Dictionary<int, Dictionary<int, Doing>> does = new Dictionary<int, Dictionary<int, Doing>>();
+        readonly Dictionary<int, HashSet<int>> steers = new Dictionary<int, HashSet<int>>();
         readonly HashSet<int> animated = new HashSet<int>();
+        readonly HashSet<int> grown = new HashSet<int>();      // the parameters that can be more than a round ago
+        readonly List<int>[] writers;         // per output, the layers with something that sets it, bottom to top
+        readonly bool?[] fades;
+        readonly SboxTimeLimit limit;
         bool coarse;
         bool[] neededOutput, neededValue, neededLayer;
 
-        const float Anything = 10000f;
+        /// <summary>As far as anything is followed. (Nothing on an avatar asks for more.)</summary>
+        const float Anything = 1e9f;
 
         /// <param name="wanted">For each output, whether s&box can show it.</param>
         /// <param name="possible">For each parameter, what the menu and the game can make it. The animator's own doings are added.</param>
-        public SboxAnimatorTrim(VrcAnimator animator, bool[] wanted, SboxPossible[] possible)
+        /// <param name="limit">When to give up. None: never.</param>
+        public SboxAnimatorTrim(VrcAnimator animator, bool[] wanted, SboxPossible[] possible, SboxTimeLimit limit = null)
         {
             a = animator;
             this.wanted = wanted;
             this.possible = possible;
+            this.limit = limit;
             varies = new bool[a.Outputs.Count];
             always = new float[a.Outputs.Count];
             from = new int[a.Outputs.Count];
             settled = a.Values.Select(v => v.Default).ToArray();
             reached = a.Layers.Select(_ => new HashSet<int>()).ToArray();
             machines = a.Layers.Select(_ => new HashSet<int>()).ToArray();
+            fades = new bool?[a.Layers.Count];
+            writers = Writers();
             Start();
             Reach();
             FindConstants();
@@ -157,18 +204,73 @@ namespace SboxExport
             for (int i = 0; i < possible.Length; i++) if (!animated.Contains(i)) possible[i].Add(a.Values[i].Default);
             foreach (bool mine in new[] { false, true })
             {
-                var player = new VrcAnimatorPlayer(a) { Local = mine };
-                player.Set(local, mine ? 1f : 0f);
-                player.Settle();
-                foreach (var i in animated) possible[i].Add(settled[i] = player.Values[i]);
+                var player = IsPlayable() ? new VrcAnimatorPlayer(a) { Local = mine } : null;
+                player?.Set(local, mine ? 1f : 0f);
+                // (As VrcAnimatorPlayer.Settle does, but with an eye on the time.)
+                for (int i = 0; player != null && i < 240 && !(player.Settled && i > 3); i++)
+                {
+                    player.Step(i < 60 ? 1f / 30f : 0.1f);
+                    limit?.Check();
+                }
+                foreach (var i in animated)
+                {
+                    float at = player != null ? player.Values[i] : settled[i];
+                    if (!(Math.Abs(at) <= Anything)) at = a.Values[i].Default;
+                    possible[i].Add(settled[i] = at);
+                }
             }
+        }
+
+        /// <summary>Whether playing it is worth the wait.</summary>
+        bool IsPlayable() => Size(a) < 1e6;
+
+        /// <summary>How much there is to play at once: the largest state of each layer, with all that its blend trees are made of.</summary>
+        public static double Size(VrcAnimator a)
+        {
+            var sizes = new Dictionary<int, double>();
+            double Of(int motion)
+            {
+                if (motion < 0) return 0;
+                if (sizes.TryGetValue(motion, out double known)) return known;
+                sizes[motion] = double.PositiveInfinity;     // (For one that's made of itself.)
+                var m = a.Motions[motion];
+                double parts = m.Children?.Count ?? 0;
+                // (A freeform tree holds each of its motions against all the others.)
+                double size = 1 + (m.Curves?.Count ?? 0) + (m.Tree == 3 || m.Tree == 4 ? parts * parts : 0);
+                foreach (var c in m.Children ?? noChildren) size += Of(c.Motion);
+                return sizes[motion] = size;
+            }
+            return a.Layers.Sum(l => l.States.Count == 0 ? 0 : l.States.Max(s => Of(s.Motion)));
+        }
+
+        /// <summary>Which layers have something that sets an output, whether it's ever played or not.</summary>
+        List<int>[] Writers()
+        {
+            var by = a.Outputs.Select(_ => new List<int>()).ToArray();
+            for (int l = 0; l < a.Layers.Count; l++)
+            {
+                var seen = new HashSet<int>();
+                var todo = new Stack<int>(a.Layers[l].States.Select(s => s.Motion));
+                while (todo.Count > 0)
+                {
+                    int motion = todo.Pop();
+                    if (motion < 0 || !seen.Add(motion)) continue;
+                    foreach (var c in a.Motions[motion].Curves ?? noCurves) if (by[c.Out].Count == 0 || by[c.Out][by[c.Out].Count - 1] != l) by[c.Out].Add(l);
+                    foreach (var c in a.Motions[motion].Children ?? noChildren) todo.Push(c.Motion);
+                }
+            }
+            return by;
         }
 
         bool Can(List<float> conditions)
         {
             if (conditions == null) return true;
             for (int i = 0; i + 2 < conditions.Count; i += 3)
-                if (!possible[(int)conditions[i]].Can(conditions, (int)conditions[i])) return false;
+            {
+                int value = (int)conditions[i], asked = 0;
+                for (int k = 0; k + 2 < conditions.Count; k += 3) if ((int)conditions[k] == value) asked++;
+                if (asked == 1 ? !possible[value].Can((int)conditions[i + 1], conditions[i + 2]) : !possible[value].Can(conditions, value)) return false;
+            }
             return true;
         }
 
@@ -183,45 +285,133 @@ namespace SboxExport
         /// <summary>Follows every step that can be taken, and what states do on the way, until nothing new turns up.</summary>
         void Reach()
         {
+            var asks = a.Layers.Select(Asks).ToArray();
+            var own = Enumerable.Range(0, a.Outputs.Count).Where(o => a.Outputs[o].Kind == 0).ToList();
+            var before = new HashSet<int>();     // what grew in the last round, and what in this one
             bool changed = true;
             for (int round = 0; changed; round++)
             {
                 changed = false;
+                before.Clear();
+                before.UnionWith(grown);
+                grown.Clear();
                 // (Values that creep toward something, as smoothed ones do, are given all the room they could need.)
-                coarse = round > 12;
-                alive.Clear();
-                does.Clear();
+                bool was = coarse;
+                coarse = round > Patient;
+                Forget(before, coarse != was);
                 for (int l = 0; l < a.Layers.Count; l++)
                 {
+                    limit?.Check();
                     var layer = a.Layers[l];
                     if (layer.States.Count == 0) continue;
                     var states = reached[l];
-                    var todo = new Stack<int>(states);
-                    void Go(int state) { if (state >= 0 && state < layer.States.Count && states.Add(state)) { todo.Push(state); changed = true; } }
-                    machines[l].Add(0);
-                    Go(layer.Machines[0].Start);
-                    while (todo.Count > 0)
+                    if (round == 0 || asks[l].Overlaps(before) || asks[l].Overlaps(grown))
                     {
-                        var s = layer.States[todo.Pop()];
-                        machines[l].Add(s.Machine);
-                        foreach (var step in (layer.Any ?? noSteps).Concat(s.Steps ?? noSteps))
-                            if (Can(step.If)) Follow(layer, l, step.To, s.Machine, Go, 0);
+                        var todo = new Stack<int>(states);
+                        void Go(int state) { if (state >= 0 && state < layer.States.Count && states.Add(state)) { todo.Push(state); changed = true; } }
+                        machines[l].Add(0);
+                        Go(layer.Machines[0].Start);
+                        // Steps from any state lead to the same place from everywhere, unless they only leave the machine.
+                        bool leaves = false;
+                        foreach (var step in layer.Any ?? noSteps)
+                            if (Can(step.If)) { if (step.To == -1) leaves = true; else Follow(layer, l, step.To, 0, Go, 0); }
+                        while (todo.Count > 0)
+                        {
+                            var s = layer.States[todo.Pop()];
+                            machines[l].Add(s.Machine);
+                            if (leaves) Follow(layer, l, -1, s.Machine, Go, 0);
+                            foreach (var step in s.Steps ?? noSteps)
+                                if (Can(step.If)) Follow(layer, l, step.To, s.Machine, Go, 0);
+                        }
                     }
                     foreach (var i in states)
-                        foreach (var d in layer.States[i].Sets ?? noDrives) changed |= Drive(d);
+                        foreach (var d in layer.States[i].Sets ?? noDrives)
+                            if (Drive(d)) { Grew(d.Value, round); changed = true; }
                 }
-                for (int o = 0; o < a.Outputs.Count; o++)
+                foreach (var o in own)
                 {
-                    if (a.Outputs[o].Kind != 0) continue;
-                    var p = possible[a.Outputs[o].Part];
-                    foreach (var r in Shows(o, out _)) changed |= round > 60 && p.AddStretch(-Anything, Anything) || p.AddStretch(r.low, r.high);
+                    int value = a.Outputs[o].Part;
+                    foreach (var r in Shows(o, out _))
+                        if (Grow(possible[value], r, round)) { Grew(value, round); changed = true; }
                 }
             }
+        }
+
+        /// <summary>
+        /// How many rounds values may take to get where they're going. Some never do: a timer counts up for ever, and so does
+        /// anything an animation adds to. From then on they take larger and larger steps, and much later they can be anything.
+        /// </summary>
+        const int Patient = 12, Late = 60;
+
+        void Grew(int value, int round)
+        {
+            if (round > Late) possible[value].AddStretch(-Anything, Anything);
+            grown.Add(value);
+        }
+
+        static bool Grow(SboxPossible p, Range r, int round)
+        {
+            if (round <= Patient) return p.AddStretch(r.low, r.high);
+            float low = p.Low, high = p.High;
+            // (What's off by a rounding is no news.)
+            if (low - r.low > 1e-5f * Math.Max(1f, Math.Abs(low))) low = Further(r.low);
+            if (r.high - high > 1e-5f * Math.Max(1f, Math.Abs(high))) high = Further(r.high);
+            return (low < p.Low || high > p.High) && p.AddStretch(low, high);
+        }
+
+        /// <summary>The next round number, away from zero: 1, 10, 100...</summary>
+        static float Further(float x)
+        {
+            if (x == 0f) return 0f;
+            float to = 1f;
+            while (to < Math.Abs(x) && to < Anything) to *= 10f;
+            return x < 0f ? -to : to;
+        }
+
+        /// <summary>The parameters that a layer's steps ask for.</summary>
+        static HashSet<int> Asks(VrcAnimatorLayer layer)
+        {
+            var asks = new HashSet<int>();
+            void Of(List<VrcAnimatorStep> steps)
+            {
+                foreach (var s in steps ?? noSteps)
+                    if (s.If != null) for (int i = 0; i + 2 < s.If.Count; i += 3) asks.Add((int)s.If[i]);
+            }
+            Of(layer.Any);
+            foreach (var m in layer.Machines) { Of(m.Enter); Of(m.Leave); }
+            foreach (var s in layer.States) Of(s.Steps);
+            return asks;
+        }
+
+        /// <summary>What was worked out about motions stays, but for those that something steers which can be more now.</summary>
+        void Forget(HashSet<int> grew, bool all)
+        {
+            Array.Clear(fades, 0, fades.Length);
+            foreach (var motion in does.Keys.Concat(alive.Keys).Distinct().ToList())
+            {
+                if (a.Motions[motion].Tree == 0 || !all && !Steers(motion, 0).Overlaps(grew)) continue;
+                does.Remove(motion);
+                alive.Remove(motion);
+            }
+        }
+
+        /// <summary>The parameters that steer a tree and those in it.</summary>
+        HashSet<int> Steers(int motion, int depth)
+        {
+            if (motion < 0 || depth > 16 || a.Motions[motion].Tree == 0) return none;
+            if (steers.TryGetValue(motion, out var known)) return known;
+            var m = a.Motions[motion];
+            var all = new HashSet<int> { m.X, m.Y };
+            foreach (var c in m.Children ?? noChildren) { all.Add(c.By); all.UnionWith(Steers(c.Motion, depth + 1)); }
+            all.Remove(-1);
+            return steers[motion] = all;
         }
 
         static readonly List<VrcAnimatorStep> noSteps = new List<VrcAnimatorStep>();
         static readonly List<VrcAnimatorDrive> noDrives = new List<VrcAnimatorDrive>();
         static readonly List<VrcAnimatorCurve> noCurves = new List<VrcAnimatorCurve>();
+        static readonly List<VrcAnimatorChild> noChildren = new List<VrcAnimatorChild>();
+        static readonly HashSet<int> none = new HashSet<int>();
         static readonly Dictionary<int, Doing> nothing = new Dictionary<int, Doing>();
 
         /// <summary>Every state a step can end up in.</summary>
@@ -291,7 +481,8 @@ namespace SboxExport
         struct Doing { public Range value, part, sum; }
 
         static Range Hull(Range x, Range y) => new Range { low = Math.Min(x.low, y.low), high = Math.Max(x.high, y.high) };
-        static Range Times(Range x, Range w) => new Range { low = x.low >= 0f ? w.low * x.low : w.high * x.low, high = x.high >= 0f ? w.high * x.high : w.low * x.high };
+        static Range Times(Range x, Range w) => new Range { low = Within(x.low >= 0f ? w.low * x.low : w.high * x.low), high = Within(x.high >= 0f ? w.high * x.high : w.low * x.high) };
+        static float Within(float x) => x > Anything ? Anything : x < -Anything ? -Anything : x;
 
         /// <summary>Which children of a tree can be seen at all.</summary>
         bool[] Alive(int motion)
@@ -482,8 +673,9 @@ namespace SboxExport
         {
             var list = new List<Range>();
             float standard = a.Outputs[o].Default;
-            for (int l = a.Layers.Count - 1; l >= 0; l--)
+            for (int k = writers[o].Count - 1; k >= 0; k--)
             {
+                int l = writers[o][k];
                 var layer = a.Layers[l];
                 if (layer.Weight <= 0f || reached[l].Count == 0) continue;
                 bool solid = layer.Weight >= 1f, any = false;
@@ -511,7 +703,9 @@ namespace SboxExport
             return list;
         }
 
-        bool Fades(int l) => (a.Layers[l].Any ?? noSteps).Any(s => s.Time > 0f && Can(s.If)) || reached[l].Any(i => (a.Layers[l].States[i].Steps ?? noSteps).Any(s => s.Time > 0f && Can(s.If)));
+        bool Fades(int l) => fades[l] ?? (fades[l] = CanFade(l)).Value;
+
+        bool CanFade(int l) => (a.Layers[l].Any ?? noSteps).Any(s => s.Time > 0f && Can(s.If)) || reached[l].Any(i => (a.Layers[l].States[i].Steps ?? noSteps).Any(s => s.Time > 0f && Can(s.If)));
 
         // ---- what stays the same ----
 
@@ -521,10 +715,12 @@ namespace SboxExport
             var set = new bool[count];
             for (int l = 0; l < a.Layers.Count; l++)
                 foreach (var i in reached[l]) foreach (var o in Does(a.Layers[l].States[i].Motion).Keys) set[o] = true;
+            Array.Clear(fades, 0, fades.Length);
             for (int o = 0; o < count; o++)
             {
                 always[o] = float.NaN;
                 if (!set[o]) continue;
+                limit?.Check();
                 var shows = Shows(o, out from[o]);
                 float low = shows.Min(r => r.low), high = shows.Max(r => r.high);
                 if (high - low <= 1e-5f * Math.Max(1f, Math.Abs(high))) always[o] = shows[0].low; else varies[o] = true;
@@ -552,11 +748,14 @@ namespace SboxExport
             for (bool changed = true; changed;)
             {
                 changed = false;
+                read.Clear();
+                moves.Clear();
                 void Need(int value) { if (value >= 0 && !possible[value].Single && !neededValue[value]) { neededValue[value] = true; changed = true; } }
                 for (int o = 0; o < neededOutput.Length; o++)
                     if (!neededOutput[o] && a.Outputs[o].Kind == 0 && varies[o] && neededValue[a.Outputs[o].Part]) { neededOutput[o] = true; changed = true; }
                 for (int l = 0; l < neededLayer.Length; l++)
                 {
+                    limit?.Check();
                     var layer = a.Layers[l];
                     if (!neededLayer[l])
                     {
@@ -597,14 +796,19 @@ namespace SboxExport
             return s.TimeBy < 0 && Moves(s.Motion, l, 0);
         }
 
+        readonly Dictionary<(int, int), bool> moves = new Dictionary<(int, int), bool>();
+        readonly HashSet<(int, int, bool)> read = new HashSet<(int, int, bool)>();
+
         bool Moves(int motion, int l, int depth)
         {
             if (motion < 0 || depth > 16) return false;
+            if (moves.TryGetValue((motion, l), out bool known)) return known;
             var m = a.Motions[motion];
-            if (m.Tree == 0) return (m.Curves ?? noCurves).Any(c => c.Keys.Count > 2 && Needed(c.Out, l));
+            if (m.Tree == 0) return moves[(motion, l)] = (m.Curves ?? noCurves).Any(c => c.Keys.Count > 2 && Needed(c.Out, l));
             var live = Alive(motion);
-            for (int i = 0; i < live.Length; i++) if (live[i] && Moves(m.Children[i].Motion, l, depth + 1)) return true;
-            return false;
+            bool any = false;
+            for (int i = 0; i < live.Length && !any; i++) any = live[i] && Moves(m.Children[i].Motion, l, depth + 1);
+            return moves[(motion, l)] = any;
         }
 
         /// <summary>The values that steer the parts of a motion that matter.</summary>
@@ -612,7 +816,7 @@ namespace SboxExport
         {
             if (motion < 0 || depth > 16) return;
             var m = a.Motions[motion];
-            if (m.Tree == 0) return;
+            if (m.Tree == 0 || !read.Add((motion, l, timed))) return;
             if (!Does(motion).Keys.Any(o => Needed(o, l)) && (!timed || Lasts(motion, 1f, 0, out _, out _))) return;
             need(m.X);
             if (m.Tree != 1) need(m.Y);
@@ -632,6 +836,18 @@ namespace SboxExport
             if (motion < 0 || depth > 16) return true;
             var m = a.Motions[motion];
             if (m.Tree == 0) { amount = 1f; time = m.Length / Math.Max(1e-4f, Math.Abs(speed)); return true; }
+            if (!lasts.TryGetValue(motion, out var known)) lasts[motion] = known = (LastsTree(motion, depth, out float a1, out float t1), a1, t1);
+            amount = known.amount;
+            time = known.time;
+            return known.same;
+        }
+
+        readonly Dictionary<int, (bool same, float amount, float time)> lasts = new Dictionary<int, (bool, float, float)>();
+
+        bool LastsTree(int motion, int depth, out float amount, out float time)
+        {
+            amount = time = 0f;
+            var m = a.Motions[motion];
             if (m.Children == null) return true;
             var live = Alive(motion);
             float[] w = null;
@@ -667,6 +883,7 @@ namespace SboxExport
         {
             newOutput = Enumerable.Repeat(-1, a.Outputs.Count).ToArray();
             newValue = Enumerable.Repeat(-1, a.Values.Count).ToArray();
+            moves.Clear();
             result = new VrcAnimator();
             for (int l = 0; l < a.Layers.Count; l++)
             {
@@ -708,6 +925,14 @@ namespace SboxExport
             foreach (var i in states) state[i] = state.Count;
             foreach (var i in inside) machine[i] = machine.Count;
 
+            // The machine around another one. It's left out if nothing ever leaves the inner one: then it's the next one
+            // further out. (The layer's own is always there.)
+            int Around(int m)
+            {
+                for (m = old.Machines[m].Parent; m > 0 && !machine.ContainsKey(m);) m = old.Machines[m].Parent;
+                return m >= 0 && machine.TryGetValue(m, out int kept) ? kept : -1;
+            }
+
             List<VrcAnimatorStep> Steps(List<VrcAnimatorStep> steps, bool transitions)
             {
                 var list = new List<VrcAnimatorStep>();
@@ -736,7 +961,7 @@ namespace SboxExport
                 to.Machines.Add(new VrcAnimatorMachine
                 {
                     Start = state.TryGetValue(m.Start, out int start) ? start : 0,
-                    Parent = m.Parent >= 0 && machine.TryGetValue(m.Parent, out int parent) ? parent : -1,
+                    Parent = Around(i),
                     Enter = Steps(m.Enter, false),
                     Leave = Steps(m.Leave, false),
                 });
@@ -765,6 +990,7 @@ namespace SboxExport
             if (motion < 0 || depth > 16) return -1;
             var key = (motion, l, (timed ? 1 : 0) + (keeps ? 2 : 0));
             if (newMotion.TryGetValue(key, out int known)) return known;
+            limit?.Check();
             var old = a.Motions[motion];
             var m = new VrcAnimatorMotion { Length = old.Length, Loop = old.Loop, Tree = old.Tree };
             if (old.Tree == 0)

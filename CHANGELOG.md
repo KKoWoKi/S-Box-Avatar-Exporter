@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1
+
+If your avatar came out fine with 0.5.0, you don't need to export it again.
+
+- **Exports that never finished**: on some avatars, the export stayed at "Reading the avatar's menu and animations" for
+  good. It happened when an animation keeps adding to a value, like a timer or a meter that fills up.
+- Should reading a menu ever take more than two minutes, the export now goes on without it, and the report says so.
+- **Missing menus**: an avatar could lose its whole menu ("the avatar's animator came out wrong" in the report) when its
+  animator has state machines inside state machines.
+- Some menu entries that work with such growing values were left out. They come along now.
+
 ## 0.5.0
 
 Export an avatar again to get these. Its menu needs the newest VRC Avatar Foundation: restart s&box so Steam gets it.

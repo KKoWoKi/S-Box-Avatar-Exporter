@@ -33,12 +33,14 @@ namespace SboxExport
         readonly Dictionary<string, int> values = new Dictionary<string, int>();
         readonly Dictionary<string, int> outputs = new Dictionary<string, int>();
         readonly Dictionary<Motion, int> motions = new Dictionary<Motion, int>();
+        readonly SboxTimeLimit limit;
 
-        SboxAnimatorReader(GameObject root) { this.root = root; }
+        SboxAnimatorReader(GameObject root, SboxTimeLimit limit) { this.root = root; this.limit = limit; }
 
-        public static SboxAnimatorReader Read(AnimatorController controller, GameObject root)
+        /// <param name="limit">When to give up. None: never.</param>
+        public static SboxAnimatorReader Read(AnimatorController controller, GameObject root, SboxTimeLimit limit = null)
         {
-            var r = new SboxAnimatorReader(root);
+            var r = new SboxAnimatorReader(root, limit);
             foreach (var p in controller.parameters)
             {
                 if (r.values.ContainsKey(p.name)) continue;
@@ -261,6 +263,7 @@ namespace SboxExport
             var turns = new Dictionary<string, AnimationCurve[]>();
             foreach (var b in AnimationUtility.GetCurveBindings(clip))
             {
+                limit?.Check();
                 var curve = AnimationUtility.GetEditorCurve(clip, b);
                 if (curve == null || curve.length == 0) continue;
                 if (b.type == typeof(Transform) && b.propertyName.StartsWith("localEulerAngles"))

@@ -4,7 +4,7 @@ A Unity editor tool that turns a VRChat avatar into an avatar for s&box Sandbox.
 [VRC Avatar Foundation](https://steamcommunity.com/sharedfiles/filedetails/?id=3857417679) add-on from the Steam
 Workshop, and everyone in the game sees it.
 
-Version 0.5.0. What changed: [CHANGELOG.md](CHANGELOG.md).
+Version 0.5.1. What changed: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it brings over
 
@@ -140,6 +140,8 @@ constraints, contacts, and VRChat's own layers for walking, sitting, AFK and emo
 such things are left out of the menu; the **Menu** tab can show them.
 
 It needs VRC Avatar Foundation in its newest version, which Steam brings when s&box restarts.
+
+If reading an avatar's animator takes more than two minutes, the export goes on without the menu, and the report says so.
 
 ## Outfits
 

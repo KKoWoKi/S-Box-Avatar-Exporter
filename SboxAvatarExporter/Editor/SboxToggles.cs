@@ -48,6 +48,13 @@ namespace SboxExport
         readonly int[] number;   // the reader's outputs -> the animator's; -1 for those that never change
         readonly float[] always; // and what those always are (NaN if nothing sets them)
         float[] usual;           // what each of the animator's outputs shows most of the time, with everything as it starts
+        readonly string without; // why the menu and the animations were left behind, if they were
+
+        /// <summary>Seconds. An avatar with everything on it takes a few.</summary>
+        const float Longest = 120f;
+
+        /// <summary>More to play at once than this is too much. (The largest avatars known have a few thousand.)</summary>
+        const double Largest = 100000;
 
         static bool IsOn(float value) => Mathf.Abs(value) > 0.001f;
 
@@ -62,13 +69,22 @@ namespace SboxExport
             var controller = source?.controller as AnimatorController;
             if (source != null && controller == null)
                 log.Add("The avatar's FX animator overrides another one, which the exporter can't read, so its menu and animations weren't carried over.");
-            if (controller != null)
+            var limit = new SboxTimeLimit(Longest);
+            try
             {
-                reader = SboxAnimatorReader.Read(controller, info.root);
-                for (int i = 0; i < reader.targets.Count; i++)
-                    if (reader.targets[i].thing != null) found[(reader.targets[i].thing, reader.targets[i].property)] = i;
-                LeaveOutPacking();
-                FindCuts();
+                if (controller != null)
+                {
+                    reader = SboxAnimatorReader.Read(controller, info.root, limit);
+                    for (int i = 0; i < reader.targets.Count; i++)
+                        if (reader.targets[i].thing != null) found[(reader.targets[i].thing, reader.targets[i].property)] = i;
+                    LeaveOutPacking();
+                    FindCuts();
+                }
+            }
+            catch (SboxTimeLimit.Over)
+            {
+                reader = null;
+                without = TookTooLong();
             }
             foreach (var t in root.GetComponentsInChildren<Transform>(true))
                 if (float.IsNaN(t.localScale.x) || float.IsNaN(t.localScale.y) || float.IsNaN(t.localScale.z))
@@ -76,20 +92,31 @@ namespace SboxExport
                     t.localScale = Vector3.one;
                     if (!cuts.ContainsKey(t)) cuts[t] = -1;
                 }
-            if (controller == null) return;
+            if (reader == null) return;
 
             var hides = cuts.Where(kv => kv.Value >= 0).ToList();
-            trim = new SboxAnimatorTrim(reader.data, Wanted(SboxRigBuilder.Bones(info, settings, this)), Possible());
+            try
+            {
+                trim = new SboxAnimatorTrim(reader.data, Wanted(SboxRigBuilder.Bones(info, settings, this)), Possible(), limit);
+            }
+            catch (SboxTimeLimit.Over)
+            {
+                foreach (var kv in hides) cuts[kv.Key] = IsOn(reader.data.Outputs[kv.Value].Default) ? -2 : -1;
+                reader = null;
+                without = TookTooLong();
+                return;
+            }
             animator = trim.result;
             always = trim.always.ToArray();
             number = Enumerable.Repeat(-1, always.Length).ToArray();
             Merge();
             // (The foundation looks the same way before it plays one, and leaves the menu out if something is wrong.)
-            var fault = VrcAnimatorCheck.Fault(animator);
+            var fault = VrcAnimatorCheck.Fault(animator) ?? (SboxAnimatorTrim.Size(animator) > Largest ? "it's too large" : null);
             if (fault == null) FindUsual();
             else
             {
                 log.Add(SboxAvatarExporter.Warn + "The menu couldn't be carried over: the avatar's animator came out wrong (" + fault + "). Everything else is exported as usual.");
+                without = "left out, as the avatar's animator came out wrong (" + fault + ")";
                 usual = animator.Outputs.Select(o => o.Default).ToArray();
             }
             if (animator.Outputs.All(o => o.Kind == 0)) animator = null;
@@ -104,6 +131,12 @@ namespace SboxExport
                 for (int i = 0; i < menu.pages.Count; i++)
                     if (!usefulPages.Contains(i) && menu.pages[i].items.Any(Matters)) more = usefulPages.Add(i);
             }
+        }
+
+        string TookTooLong()
+        {
+            log.Add(SboxAvatarExporter.Warn + "Reading the avatar's menu and animations took too long, so they weren't carried over. Everything else is exported as usual.");
+            return "left out, as reading it took too long";
         }
 
         /// <summary>Without the menu: everything stays as the avatar starts.</summary>
@@ -850,7 +883,7 @@ namespace SboxExport
         /// <summary>For the report: what came along and what didn't.</summary>
         public void Report()
         {
-            if (menu.pages.Count == 0 || !settings.exportMenu) return;
+            if (menu.pages.Count == 0 || !settings.exportMenu || without != null) return;
             var gone = new List<string>();
             var seen = new HashSet<int>();
             void Page(int number, string path)
@@ -871,6 +904,7 @@ namespace SboxExport
 
         /// <summary>One line on what came along.</summary>
         public string Summary() => !settings.exportMenu ? "switched off in the options"
+            : without != null ? without
             : animator == null ? (menu.pages.Count == 0 ? "the avatar has none" : "nothing in it changes anything in s&box")
             : Many(entries, "entry", "entries") + " on " + Many(pages, "page", "pages") + ". It and the avatar's own animations change " + Many(Changed(1), "part", "parts") + ", " +
               Many(Changed(2), "blend shape", "blend shapes") + ", " + Many(Changed(3), "material", "materials") + " and " + Many(moved, "bone", "bones");

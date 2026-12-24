@@ -160,7 +160,8 @@ Two more things that the exporter's own projects have:
 | The console says "Unable to load one or more of the requested types" about lots of add-ons, and the **Avatars** icon is missing | One broken add-on stops the scripts of the others from loading, the foundation's too: s&box loads them all together, and leaves out one after another until the rest works. The last of those lines usually names the broken one. Switch that add-on off and start a new game. In someone else's game, the host has to do it. |
 | Your exported avatar isn't in the game | An export is a project, not an add-on yet. Open it in the s&box editor and press Play to try it (step 2), or publish it and subscribe to it (step 3). |
 | Your avatar works in the s&box editor, but the game doesn't list it once it's on the Workshop | Its `.vrcav` file isn't in the upload, most likely because the project was made in the s&box editor. See [A project you made in the s&box editor](#a-project-you-made-in-the-sbox-editor). If the file is there: are you subscribed to the avatar, and did you restart s&box since? |
-| **M** opens a wheel with only **Avatar** in it, or without some of the avatar's menu | The avatar was exported with a version older than 0.5.0, before menus came along: export it again. If only some entries are missing, they do things s&box can't show, like sounds or face tracking. The exporter's **Menu** tab lists them. |
+| The export stays at "Reading the avatar's menu and animations" | Version 0.5.0 could get stuck there for good on some avatars. End Unity in Windows' Task Manager and get the newest version of the exporter. Since 0.5.1, the export goes on without the menu if reading it takes longer than two minutes. |
+| **M** opens a wheel with only **Avatar** in it, or without some of the avatar's menu | The avatar was exported with a version older than 0.5.0, before menus came along: export it again. The same if its report says "the avatar's animator came out wrong": 0.5.1 fixes a cause of that. If only some entries are missing, they do things s&box can't show, like sounds or face tracking. The exporter's **Menu** tab lists them. |
 | Parts switch that shouldn't, or the menu switches nothing | The avatar was exported with 0.5.0 or newer, but the foundation is older. Restart s&box so Steam gets the newest one. |
 | An outfit is torn apart, on an avatar with lots of outfits | Exports made with 0.4.1 could do that to very big avatars. Export it again. |
 | The Avatars window doesn't list your avatar, or says "No avatars here yet" | Its add-on isn't loaded. Are you in a game where the host has it on? In the editor: is the foundation subscribed (step 1)? |
@@ -182,6 +183,6 @@ an add-on that doesn't load. Look through them first: they can hold folder names
 
 ## Avatars from sbox.game links
 
-Pasting an sbox.game link into the Avatars window is the other way to share an avatar: each player's game downloads
-it when it's needed, whoever hosts. The exporter doesn't make those upload projects yet, so the Workshop add-ons above
-are the way to go for now.
+The Avatars window also has a box for sbox.game links. It doesn't work at the moment: s&box doesn't let add-ons see which
+files an upload has, and the foundation doesn't download what it can't check first. Share avatars as Workshop add-ons, as
+described above.

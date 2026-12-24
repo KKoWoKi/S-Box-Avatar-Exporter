@@ -35,7 +35,7 @@ namespace SboxExport
     /// </summary>
     public static class SboxAvatarExporter
     {
-        public const string Version = "0.5.0";
+        public const string Version = "0.5.1";
 
         /// <summary>Notes that start with this go at the top of the report and in the exporter window.</summary>
         public const string Warn = "WARNING: ";
