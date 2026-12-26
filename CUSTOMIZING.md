@@ -13,6 +13,7 @@ so anything changed by hand in s&box is lost on the next export.
 | What the avatar starts with | Unity, exporter's **Menu** tab | tick **on at the start**, or move a slider. For parts the menu doesn't switch: **Starts on** or **Starts off** on the **Parts** tab |
 | Parts players can switch one by one (like GMod bodygroups) | Unity, exporter's **Parts** tab | anything but **Always shown** makes a mesh a part, the name next to it says which (meshes with the same name switch together) |
 | Name in the Avatars window | Unity, exporter's **Project** tab | **Name in the game** |
+| Picture in the Avatars window | the avatar's s&box project | an image next to the `.vrcav`, made into a sprite: see [A picture of its own](#a-picture-of-its-own) |
 | Facial expressions | Unity | they're the faces the avatar's hand signs show in VRChat. **Facial expressions** off leaves them out |
 | Blinking | Unity, exporter's options | **Blink shapes**: the blend shapes that close the eyes. Empty finds them. A blink animation of the avatar's own comes along by itself |
 | Hair, tail, ears, skirt movement (PhysBones) | Unity | the avatar's VRC PhysBone and collider components, as in VRChat. **PhysBones** off leaves them out |
@@ -35,6 +36,7 @@ hold. These are safe to edit by hand:
 | Field | What it is |
 |---|---|
 | `Title` | the name in the Avatars window |
+| `Thumbnail` | the avatar's own picture, if it isn't called `thumbnail`: see [A picture of its own](#a-picture-of-its-own). The exporter doesn't write this line, so add it |
 | `BodyGroups` > `DefaultOn` | whether a part starts on |
 | `Expressions` > `Name` | an expression's name in the window and the wheel |
 | `Expressions` > `AllowBlink` | whether the eyes keep blinking during that expression |
@@ -45,6 +47,31 @@ Leave the rest to the exporter: `Bones` (which bone is which), `MorphNames`, the
 `PhysBoneColliders`, which are worked out point by point from the Unity components, and `Menu`, `Animator`,
 `AnimatedMorphs` and `AnimatedBones`, which point at each other by number.
 
+## A picture of its own
+
+The game makes the pictures in the Avatars window from the avatars' models. To show an image of your own instead (in that
+window, in the wheel and on the icon in the C menu):
+
+1. Open the avatar's own project in the s&box editor.
+2. Call your image `thumbnail` (`thumbnail.png` or `thumbnail.jpg`) and put it next to the avatar's `.vrcav`, in
+   `Assets/models/vrc_avatars/<folder>/`. 512×512 is plenty. Other shapes work too, but the window only shows the middle
+   square, and the wheel a circle.
+3. In the editor's Asset Browser, right-click the image, choose **Create Sprite** and save it under the suggested name,
+   `thumbnail.sprite`.
+4. Press Play and hold **C** to see it. Then publish the avatar again, so others see it too.
+
+Both files stay when you export the avatar again. To change the picture, replace the image: the editor updates the sprite
+by itself. To go back to the automatic picture, delete both.
+
+s&box uploads the sprite, not the image. On the publisher's **Files** tab it's called `thumbnail.sprite_c`. **Create
+Texture**, in the same menu, doesn't work for this.
+
+If the picture should have another name, or be in another folder, add a line to the `.vrcav`, for example right after the
+first `{`: `"Thumbnail": "face",` for a `face.sprite` next to it, or `"Thumbnail": "ui/faces/shiro",` for one elsewhere in
+the project's `Assets`. Exporting again removes that line.
+
+The picture on the avatar's Workshop page is a different one: that's the **Preview image** you pick when you publish.
+
 ## What's in an avatar's folder
 
 Everything for an avatar is in `models/vrc_avatars/<folder>/`:
@@ -53,6 +80,7 @@ Everything for an avatar is in `models/vrc_avatars/<folder>/`:
 - `materials/`: a `.vmat` per material, with its textures.
 - `<name>.vrcav`: everything else: which bone is which, the face (lip sync, blinking, expressions), the parts, the
   menu and what it does, the PhysBones and the avatar's height.
+- `thumbnail.sprite` and its image: the avatar's own picture, if you gave it one.
 
 The upload only takes the compiled files and the `.vrcav`, not the `.fbx` and images, so it's much smaller than the
 folder.

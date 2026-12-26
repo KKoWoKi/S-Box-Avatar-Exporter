@@ -169,7 +169,8 @@ lilToon's material locking, are left out. The avatar in the scene isn't changed,
 
 Hold C and click **Avatars** (the icon at the top left, or the **Avatars** menu in the bar along the top). The window
 lists every avatar that's loaded, with the worn avatar's parts and expressions, its height, a first-person setting (see
-your legs or body when you look down), and safety limits for avatars from sbox.game links.
+your legs or body when you look down), and safety limits for avatars from sbox.game links. An avatar can have
+[a picture of its own](CUSTOMIZING.md#a-picture-of-its-own) in there.
 
 | Key | Opens |
 |---|---|

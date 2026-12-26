@@ -60,6 +60,9 @@ To try it, click **Open in s&box** and press Play there. (Or open `vrcav_<name>.
 foundation loads with it. Hold **C** and click **Avatars**: your avatar is in the window. Once you wear it, **M** opens its
 menu: hold M, point at something and let go, or press M shortly and click.
 
+The game makes the avatar's picture in that window from its model. To use an image of your own, see
+[A picture of its own](CUSTOMIZING.md#a-picture-of-its-own). It's best done before you publish.
+
 Opening a project takes the s&box editor a few minutes, the first time above all. Its window freezes more than once
 while it loads, and it may say "Not responding" or show a small **Stall Detected** box. Leave it alone: it usually
 comes back by itself. Closing it only makes it start over.
@@ -158,6 +161,7 @@ Two more things that the exporter's own projects have:
 | The publisher shows a **Source folder** and only one folder | That's **Publish Asset Pack…** from a folder's menu. Close it and use the title bar's **Publish..** (step 3). |
 | Holding **C** shows no **Avatars** icon or menu | The foundation isn't loaded in this game. Add-ons are only read when a game starts: subscribe first, then start the game, or restart it. In someone else's game, the host's add-ons count, not yours. In Sandbox's list of add-ons, check that VRC Avatar Foundation is on and shows no error; if it shows one, restart s&box so Steam gets the newest version. |
 | The console says "Unable to load one or more of the requested types" about lots of add-ons, and the **Avatars** icon is missing | One broken add-on stops the scripts of the others from loading, the foundation's too: s&box loads them all together, and leaves out one after another until the rest works. The last of those lines usually names the broken one. Switch that add-on off and start a new game. In someone else's game, the host has to do it. |
+| There's no **Avatars** icon, other add-ons with scripts are missing too, and the console says "Duplicate type declaration" | Two add-ons use the same name in their scripts, and s&box then loads no add-on's scripts at all. The foundation had that with another add-on until its update of 2026-12-26: restart s&box so Steam gets the newest one. If the message stays, two other add-ons clash. Switch off the ones you added or updated last and start a new game. In someone else's game, the host has to do it. |
 | Your exported avatar isn't in the game | An export is a project, not an add-on yet. Open it in the s&box editor and press Play to try it (step 2), or publish it and subscribe to it (step 3). |
 | Your avatar works in the s&box editor, but the game doesn't list it once it's on the Workshop | Its `.vrcav` file isn't in the upload, most likely because the project was made in the s&box editor. See [A project you made in the s&box editor](#a-project-you-made-in-the-sbox-editor). If the file is there: are you subscribed to the avatar, and did you restart s&box since? |
 | The export stays at "Reading the avatar's menu and animations" | Version 0.5.0 could get stuck there for good on some avatars. End Unity in Windows' Task Manager and get the newest version of the exporter. Since 0.5.1, the export goes on without the menu if reading it takes longer than two minutes. |
@@ -165,6 +169,7 @@ Two more things that the exporter's own projects have:
 | Parts switch that shouldn't, or the menu switches nothing | The avatar was exported with 0.5.0 or newer, but the foundation is older. Restart s&box so Steam gets the newest one. |
 | An outfit is torn apart, on an avatar with lots of outfits | Exports made with 0.4.1 could do that to very big avatars. Export it again. |
 | The Avatars window doesn't list your avatar, or says "No avatars here yet" | Its add-on isn't loaded. Are you in a game where the host has it on? In the editor: is the foundation subscribed (step 1)? |
+| Your avatar's own picture doesn't show in the Avatars window | It needs a sprite, not just the image: see [A picture of its own](CUSTOMIZING.md#a-picture-of-its-own). In the s&box editor, the console says what's missing once the window has been open. If it shows there but not in the game, publish the avatar again and restart s&box, which also gets you the newest foundation. |
 | Friends see the normal Sandbox player instead of your avatar | Their game doesn't have the avatar. Check that the host has its add-on on, and that its visibility lets them download it (Unlisted). |
 | The avatar is stretched like spaghetti, or its hair and tail are stiff | It was put on with another player model add-on. Those list every human-like model, these avatars too, but can't move them right. Take it off there and pick it in **Avatars** instead. |
 | Your s&box character's hair, beard, clothes or watch show on the avatar, you see two bodies at once, or the avatar stands with its arms out | Another player model add-on has a model on you as well. Set it back to its default there. The newest foundation also copes with both by itself: restart s&box so Steam gets it. |
